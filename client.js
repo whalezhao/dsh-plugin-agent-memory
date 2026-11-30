@@ -283,7 +283,7 @@ window.__ModuleLoader__.load({
 					.catch((failure) => setError(String(failure.message ?? failure)));
 			}, [sessionId]);
 
-			const label = selection ? `专家：${selection.agentName}` : '选择专家';
+			const label = selection ? `专家：${selection.agentName}` : '请选择专家';
 			const healthColor =
 				health.state === 'ok' ? '#2e7d32' : health.state === 'bad' ? '#c0392b' : 'rgba(128,128,128,0.85)';
 
@@ -302,17 +302,32 @@ window.__ModuleLoader__.load({
 						}
 					},
 				},
-				h('span', {
-					style: {
-						width: '6px',
-						height: '6px',
-						borderRadius: '50%',
-						flex: '0 0 auto',
-						background: selection
-							? 'var(--dsw-alias-accent, #247bbf)'
-							: 'var(--dsw-alias-border-subtle, rgba(128,128,128,0.5))',
+				h(
+					'svg',
+					{
+						width: 13,
+						height: 13,
+						viewBox: '0 0 16 16',
+						'aria-hidden': true,
+						style: {
+							flex: '0 0 auto',
+							color: selection
+								? 'var(--dsw-alias-accent, #247bbf)'
+								: 'var(--dsw-alias-text-secondary, currentColor)',
+						},
 					},
-				}),
+					h('path', {
+						d: 'M6.6 3.6 9.4 3.1 M4.9 6.3 7.3 9.2 M10.9 5.2 9.1 9.1',
+						stroke: 'currentColor',
+						strokeWidth: 1.1,
+						strokeLinecap: 'round',
+						fill: 'none',
+						opacity: 0.75,
+					}),
+					h('circle', { cx: 4.6, cy: 5, r: 2, fill: 'currentColor' }),
+					h('circle', { cx: 11.6, cy: 4.2, r: 1.6, fill: 'currentColor', opacity: 0.8 }),
+					h('circle', { cx: 8.2, cy: 11, r: 2.2, fill: 'currentColor', opacity: 0.95 }),
+				),
 				h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, label),
 			);
 

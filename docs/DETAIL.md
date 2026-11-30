@@ -5,7 +5,7 @@
 ## 用法
 
 1. 在对话框工具行左侧点「选择专家」，展开后点右上角「设置」，直接填 `Hub 地址`、`实例 ID`、`Userkey` 并点「检测连接」；保存后写入本 profile 的 `cordis.patch.yml`（也可以手改该行）。
-2. 「设置」旁边的「返回列表」回到团队 / agent 列表，先选团队，再选 agent；选中的专家记录在当前会话上。
+2. 「设置」旁边的「返回列表」回到团队 / agent 列表，先选团队，再选 agent；选中的专家记录在当前会话上。未选择时按钮显示「请选择专家」，且不注入任何记忆——需要默认专家时把 `defaultAgentId` 填上即可。
 3. 每轮对话开始时，Host 半侧会用该 agent 的记忆块做检索（L3 / L2 / L1 / L0 依次尝试），把命中的记忆以 `<agent-memory>` 段落追加到该 step 的消息里，模型因此能看到专家的长期记忆。
 4. 同一份团队资产还能按需取用：插件注册了 4 个只读工具 —— `am_knowledge_resources`（列出 wiki / code-graph 资源）、`am_knowledge_call`（先取该资源的工具清单，再执行 explore / search / callers / impact / read_page 等）、`am_skill_search`（检索技能）、`am_skill_read`（读技能正文）。工具默认绑定当前会话选中的专家所在团队。
 

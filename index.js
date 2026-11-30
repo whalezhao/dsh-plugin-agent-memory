@@ -865,9 +865,8 @@ export function apply(ctx, config) {
 					if (typeof body.userKey === 'string' && body.userKey.trim() !== '') {
 						patch.userKey = body.userKey.trim();
 					}
-					if (typeof body.defaultAgentId === 'string' && body.defaultAgentId.trim() !== '') {
-						patch.defaultAgentId = body.defaultAgentId.trim();
-					}
+					// An empty string clears the default expert, so the composer starts at 「请选择专家」.
+					if (typeof body.defaultAgentId === 'string') patch.defaultAgentId = body.defaultAgentId.trim();
 					if (typeof body.injectMemory === 'boolean') patch.injectMemory = body.injectMemory;
 					if (typeof body.writeMemory === 'boolean') patch.writeMemory = body.writeMemory;
 					if (Number.isFinite(body.topK)) patch.topK = Math.max(1, Math.min(10, body.topK));
