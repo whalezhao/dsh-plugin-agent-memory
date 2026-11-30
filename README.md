@@ -9,7 +9,7 @@ step as an `<agent-memory>` block, so the model sees them without any tool call.
 
 The rest of the agent's team assets are available as read-only tools: `am_knowledge_resources`
 (lists wiki and code-graph resources), `am_knowledge_call` (gets a resource's tool list, then runs
-`explore` / `search` / `callers` / `impact` / `read_page` …), `am_skill_search` and `am_skill_read`.
+`explore` / `search` / `callers` / `impact` / `read_page` …), `am_skill_search`, `am_skill_read`, and `am_memory_search` (on-demand L0/L1 lookup).
 
 ## Requirements
 
@@ -47,6 +47,7 @@ Open the plugin's settings page (or the panel's gear button) and set:
 | `injectMemory` | Recall memories and inject them before each step (default on) |
 | `writeMemory` | Write each turn's user message back to the expert's memory (default off) |
 | `topK` | Max memories per recall (1–10, default 4) |
+| `layers` | Memory layers injected each turn (default `L3,L2`, matching the official proxy) |
 | `timeoutMs` | Per-request timeout (default 6000) |
 | `kernelUrl` | Kernel API base for wiki / code-graph / skills (default: Hub host on port 8420) |
 | `tools` | Register the four read-only asset tools (default on) |

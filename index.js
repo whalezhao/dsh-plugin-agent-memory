@@ -36,6 +36,10 @@ export const Config = z.object({
 	injectMemory: z.boolean().default(true).description('每轮对话前召回该专家的记忆并注入上下文'),
 	writeMemory: z.boolean().default(false).description('每轮对话结束后把用户消息写回记忆库'),
 	topK: z.number().min(1).max(10).step(1).default(4).description('每次召回的记忆条数'),
+	layers: z
+		.string()
+		.default('L3,L2')
+		.description('每轮预注入的记忆层，逗号分隔按顺序查；默认 L3,L2（与官方一致）。L0/L1 更适合用 am_memory_search 按需取'),
 	timeoutMs: z.number().min(1000).step(500).default(6000).description('单次 Hub 请求超时（毫秒）'),
 	refreshMs: z
 		.number()
@@ -92,6 +96,19 @@ function writeBackText(text) {
 		.trim();
 }
 
+/**
+ * The per-turn injection layers. Official proxy injects L3 (persona) + L2 (scene index)
+ * only; L0/L1 stay on demand through tools, which protects the prompt cache.
+ */
+function parseLayers(value) {
+	const allowed = new Set(LAYERS);
+	const picked = String(value ?? '')
+		.split(/[,\s]+/)
+		.map((item) => item.trim().toUpperCase())
+		.filter((item) => allowed.has(item));
+	return picked.length > 0 ? picked : ['L3', 'L2'];
+}
+
 function normalizeConfig(config) {
 	const value = config ?? {};
 	return {
@@ -102,6 +119,7 @@ function normalizeConfig(config) {
 		injectMemory: value.injectMemory !== false,
 		writeMemory: value.writeMemory === true,
 		topK: Number.isFinite(value.topK) ? Math.max(1, Math.min(10, value.topK)) : 4,
+		layers: parseLayers(value.layers),
 		timeoutMs: Number.isFinite(value.timeoutMs) ? Math.max(1000, value.timeoutMs) : 6000,
 		refreshMs: Number.isFinite(value.refreshMs) ? Math.max(3000, Math.min(600000, value.refreshMs)) : DEFAULT_REFRESH_MS,
 		kernelUrl: typeof value.kernelUrl === 'string' ? value.kernelUrl.trim().replace(/\/+$/, '') : '',
@@ -242,18 +260,20 @@ export function apply(ctx, config) {
 		return match.id;
 	}
 
-	async function recall(selection, query) {
+	async function recall(selection, query, overrides = {}) {
 		const block = await blockId(selection.teamId, selection.agentId);
+		const layers = overrides.layers ?? settings.layers;
+		const limit = overrides.limit ?? settings.topK;
 		const collected = [];
 		const seen = new Set();
-		for (const layer of LAYERS) {
+		for (const layer of layers) {
 			let data;
 			try {
 				data = await chatMemory('search', {
 					block_id: block,
 					layer,
 					query,
-					limit: settings.topK,
+					limit,
 				});
 			} catch {
 				continue;
@@ -264,9 +284,9 @@ export function apply(ctx, config) {
 				if (body === '' || seen.has(body)) continue;
 				seen.add(body);
 				collected.push({ layer, body });
-				if (collected.length >= settings.topK * 2) break;
+				if (collected.length >= limit * 2) break;
 			}
-			if (collected.length >= settings.topK) break;
+			if (collected.length >= limit) break;
 		}
 		return collected;
 	}
@@ -591,6 +611,40 @@ export function apply(ctx, config) {
 		);
 		disposers.push(
 			tools.register({
+				name: 'am_memory_search',
+				description:
+					'按需检索当前专家的分层记忆。默认查 L1（原子记忆）与 L0（原始对话）；需要稳定结论时也可传 L2/L3。每轮预注入会使用的层由配置 layers 决定（默认 L3,L2），这里用于补充更细的细节。',
+				parameters: {
+					type: 'object',
+					properties: {
+						query: { type: 'string', description: '检索问题或关键词。' },
+						layers: { type: 'string', description: '层，逗号分隔，默认 L1,L0；可用 L3,L2,L1,L0。' },
+						limit: { type: 'number', description: '每层返回条数，1-10，默认 5。' },
+					},
+					required: ['query'],
+					additionalProperties: false,
+				},
+				output: textOutput,
+				isConcurrencySafe: () => true,
+				async execute(args, exec) {
+					const query = String(args.query ?? '').trim();
+					if (query === '') throw new Error('query 不能为空');
+					const layers = parseLayers(
+						typeof args.layers === 'string' && args.layers.trim() !== '' ? args.layers : 'L1,L0',
+					);
+					const limit = Number.isFinite(args.limit) ? Math.max(1, Math.min(10, args.limit)) : 5;
+					const scope = await toolScope(exec);
+					if (!scope.agentId) throw new Error('当前会话还没有选专家：请先在「请选择专家」里选一个，再检索它的记忆');
+					const hits = (await recall(scope, query, { layers, limit })).slice(0, limit);
+					if (hits.length === 0) {
+						return `在「${scope.teamName}」/ ${scope.agentId || '默认 agent'} 的 ${layers.join('/')} 层没有命中。`;
+					}
+					return hits.map((hit, index) => `${index + 1}. (${hit.layer}) ${hit.body}`).join('\n');
+				},
+			}),
+		);
+		disposers.push(
+			tools.register({
 				name: 'am_skill_search',
 				description:
 					'在团队的 agent-memory 技能库（skill）里检索可复用技能，返回 skill_id、名称与描述。命中后用 am_skill_read 读取正文并按其步骤执行。',
@@ -772,6 +826,7 @@ export function apply(ctx, config) {
 								injectMemory: settings.injectMemory,
 								writeMemory: settings.writeMemory,
 								topK: settings.topK,
+								layers: settings.layers.join(','),
 								refreshMs: settings.refreshMs,
 								kernelUrl: kernelBase(),
 								tools: settings.tools,
@@ -870,6 +925,7 @@ export function apply(ctx, config) {
 					if (typeof body.injectMemory === 'boolean') patch.injectMemory = body.injectMemory;
 					if (typeof body.writeMemory === 'boolean') patch.writeMemory = body.writeMemory;
 					if (Number.isFinite(body.topK)) patch.topK = Math.max(1, Math.min(10, body.topK));
+					if (typeof body.layers === 'string') patch.layers = parseLayers(body.layers).join(',');
 					if (Number.isFinite(body.timeoutMs)) patch.timeoutMs = Math.max(1000, body.timeoutMs);
 					if (Number.isFinite(body.refreshMs)) {
 						patch.refreshMs = Math.max(3000, Math.min(600000, body.refreshMs));
