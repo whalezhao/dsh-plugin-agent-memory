@@ -140,6 +140,7 @@ window.__ModuleLoader__.load({
 			const [health, setHealth] = React.useState({ state: 'idle', text: '连接未检测' });
 			const [form, setForm] = React.useState({ hubUrl: '', instanceId: '', userKey: '' });
 			const [flags, setFlags] = React.useState({ injectMemory: true, writeMemory: false });
+			const [refreshMs, setRefreshMs] = React.useState(10000);
 			const [saving, setSaving] = React.useState(false);
 
 			const loadState = React.useCallback(() => {
@@ -151,6 +152,7 @@ window.__ModuleLoader__.load({
 						setSelection(payload.selection ?? null);
 						setTeamId(payload.selection?.teamId ?? payload.teams?.[0]?.teamId ?? '');
 						setConfigured(payload.configured !== false);
+						if (Number.isFinite(payload.config?.refreshMs)) setRefreshMs(payload.config.refreshMs);
 						if (typeof payload.error === 'string' && payload.error !== '') setError(payload.error);
 						const current = payload.config ?? null;
 						if (current) {
@@ -198,6 +200,7 @@ window.__ModuleLoader__.load({
 						instanceId: form.instanceId,
 						userKey: form.userKey,
 						injectMemory: flags.injectMemory,
+						refreshMs,
 						writeMemory: flags.writeMemory,
 					}),
 				})
@@ -228,6 +231,18 @@ window.__ModuleLoader__.load({
 					.catch((failure) => setError(String(failure.message ?? failure)))
 					.finally(() => setBusy(false));
 			}, []);
+
+			// Someone added to a team elsewhere (Hub console, another user) would otherwise keep
+			// seeing the list from the moment this panel was first opened. Poll while the panel is
+			// open; the Host caches with the same interval, so this costs one Hub round trip.
+			React.useEffect(() => {
+				if (!open) return undefined;
+				const id = window.setInterval(() => {
+					loadState();
+					if (teamId !== '') loadAgents(teamId);
+				}, Math.max(3000, refreshMs));
+				return () => window.clearInterval(id);
+			}, [open, teamId, refreshMs, loadState, loadAgents]);
 
 			// Only agents this user key owns can serve as an expert; the Hub refuses cross-owner
 			// memory reads, so listing the rest would only offer dead entries.
@@ -403,6 +418,24 @@ window.__ModuleLoader__.load({
 						onChange: (event) => setFlags({ ...flags, writeMemory: event.target.checked }),
 					}),
 					h('span', { style: { fontSize: '12px' } }, '对话结束后写回记忆库'),
+				),
+				h(
+					'label',
+					{ style: fieldStyle },
+					h('span', { style: fieldLabelStyle }, '列表刷新间隔（秒）'),
+					h('input', {
+						style: inputStyle,
+						type: 'number',
+						min: 3,
+						max: 600,
+						value: String(Math.round(refreshMs / 1000)),
+						onChange: (event) => {
+							const seconds = Number(event.target.value);
+							if (Number.isFinite(seconds)) {
+								setRefreshMs(Math.max(3000, Math.min(600000, Math.round(seconds) * 1000)));
+							}
+						},
+					}),
 				),
 				h(
 					'div',

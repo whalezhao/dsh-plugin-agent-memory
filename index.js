@@ -16,7 +16,8 @@ import { appendFileSync, rmSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import z from '@deepseek-ai/schemastery';
 
-const CACHE_TTL_MS = 5 * 60 * 1000;
+/** How long a team / agent list stays cached; the composer selector polls at the same rate. */
+const DEFAULT_REFRESH_MS = 10 * 1000;
 const LAYERS = ['L3', 'L2', 'L1', 'L0'];
 const DEBUG_LOG_LIMIT = 256 * 1024;
 
@@ -36,6 +37,13 @@ export const Config = z.object({
 	writeMemory: z.boolean().default(false).description('每轮对话结束后把用户消息写回记忆库'),
 	topK: z.number().min(1).max(10).step(1).default(4).description('每次召回的记忆条数'),
 	timeoutMs: z.number().min(1000).step(500).default(6000).description('单次 Hub 请求超时（毫秒）'),
+	refreshMs: z
+		.number()
+		.min(3000)
+		.max(600000)
+		.step(1000)
+		.default(DEFAULT_REFRESH_MS)
+		.description('团队/agent 列表缓存与选择器自动刷新的间隔（毫秒，默认 10 秒）'),
 	debug: z.boolean().default(false).description('把召回/写回诊断写入 ~/.dsh/agent-memory-debug.log'),
 });
 
@@ -90,6 +98,7 @@ function normalizeConfig(config) {
 		writeMemory: value.writeMemory === true,
 		topK: Number.isFinite(value.topK) ? Math.max(1, Math.min(10, value.topK)) : 4,
 		timeoutMs: Number.isFinite(value.timeoutMs) ? Math.max(1000, value.timeoutMs) : 6000,
+		refreshMs: Number.isFinite(value.refreshMs) ? Math.max(3000, Math.min(600000, value.refreshMs)) : DEFAULT_REFRESH_MS,
 		debug: value.debug === true,
 	};
 }
@@ -168,7 +177,7 @@ export function apply(ctx, config) {
 	}
 
 	async function teams() {
-		if (state.teams.length > 0 && Date.now() - state.teamsAt < CACHE_TTL_MS) return state.teams;
+		if (state.teams.length > 0 && Date.now() - state.teamsAt < settings.refreshMs) return state.teams;
 		const me = await identity();
 		const data = await hub('team/list', { user_id: me.userId });
 		state.teams = Array.isArray(data.items) ? data.items : [];
@@ -178,7 +187,7 @@ export function apply(ctx, config) {
 
 	async function agents(teamId) {
 		const cached = state.agentsByTeam.get(teamId);
-		if (cached !== undefined && Date.now() - cached.at < CACHE_TTL_MS) return cached.items;
+		if (cached !== undefined && Date.now() - cached.at < settings.refreshMs) return cached.items;
 		const data = await hub('agent/list', { team_id: teamId, limit: 100 });
 		const items = Array.isArray(data.items) ? data.items : [];
 		state.agentsByTeam.set(teamId, { at: Date.now(), items });
@@ -456,6 +465,7 @@ export function apply(ctx, config) {
 								injectMemory: settings.injectMemory,
 								writeMemory: settings.writeMemory,
 								topK: settings.topK,
+								refreshMs: settings.refreshMs,
 								debug: settings.debug,
 							},
 						});
@@ -553,6 +563,9 @@ export function apply(ctx, config) {
 					if (typeof body.writeMemory === 'boolean') patch.writeMemory = body.writeMemory;
 					if (Number.isFinite(body.topK)) patch.topK = Math.max(1, Math.min(10, body.topK));
 					if (Number.isFinite(body.timeoutMs)) patch.timeoutMs = Math.max(1000, body.timeoutMs);
+					if (Number.isFinite(body.refreshMs)) {
+						patch.refreshMs = Math.max(3000, Math.min(600000, body.refreshMs));
+					}
 					if (typeof body.debug === 'boolean') patch.debug = body.debug;
 					if (Object.keys(patch).length === 0) {
 						reply(response, 400, { error: 'no editable field in request' });
