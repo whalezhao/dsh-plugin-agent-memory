@@ -15,16 +15,20 @@ step as an `<agent-memory>` block, so the model sees them without any tool call.
 
 ## Install
 
-The package is not on npm yet, so install the prebuilt release asset:
+```bash
+dsh plugin --profile <profile> add dsh-plugin-agent-memory
+```
+
+It is listed on the [DSH plugin market](https://awesome-dsh-plugin.com/) too. Without npm access,
+install the prebuilt release asset or the checked-out source:
 
 ```bash
 dsh plugin --profile <profile> add \
   https://github.com/whalezhao/dsh-plugin-agent-memory/releases/download/v0.1.0/dsh-plugin-agent-memory-0.1.0.tgz
+dsh plugin --profile <profile> add /path/to/dsh-plugin-agent-memory
 ```
 
-From a running DSH session, the plugin manager can install the same tarball URL as a bundle.
-A source install also works when the repository is checked out: `dsh plugin --profile <profile>
-add /path/to/dsh-plugin-agent-memory`.
+From a running DSH session, the plugin manager can install the same npm name or tarball URL.
 
 ## Configure
 
