@@ -18,7 +18,8 @@
 | `userKey` | 该实例的 user key，对应 `X-Tdai-User-Key` |
 | `defaultAgentId` | 会话未选择专家时使用的 agent id；留空则等用户在选择器里挑 |
 | `injectMemory` | 关闭后只保留选择器，不注入记忆 |
-| `writeMemory` | 打开后每轮结束时把该轮用户消息写回专家记忆块（插件默认关闭，本实例安装配置里已开启） |
+| `writeMemory` | 打开后每轮结束时把该轮内容写回专家记忆块（插件默认关闭，本实例安装配置里已开启） |
+| `writeAssistant` | 写回时是否带上助手回复（默认开；官方 tdai-memory 的 L0 是 user_query + assistant reply 成对写入） |
 | `topK` | 每层最多取回的记忆条数（1–10） |
 | `layers` | 每轮预注入的记忆层，逗号分隔，默认 `L3,L2`；需要更细的原文可加 `L1,L0`，或用 `am_memory_search` 按需查 |
 | `timeoutMs` | 单次 Hub 请求超时 |
@@ -51,6 +52,10 @@ AM 一套部署有四个服务，插件只用到其中三个，且只有两个�
 - Hub 没有可用的按条删除路由（`chat-memory/clear` 恒返回 `BLOCK_NOT_FOUND`），写错的记忆只能在记忆管理界面清理。
 - 团队与 agent 列表有缓存，默认 10 秒（`refreshMs`），选择器按同一间隔自动刷新。
 - 技能自学习走内核 `/v3/skill/conversation/add`：每轮一次、按 session 严格串行、只在该会话选了专家时发送（团队与 agent 由专家提供）。内核按阈值（约 10 次工具调用或 40 KiB）归档后才会排入技能抽取任务，短回合返回 `ok` 而非 `archived` 属正常。
+- 密钥与状态：userkey 存在 DSH credentials（`dsh-plugin-agent-memory/user-key`，记录 kind 为 `grant`），配置里的 `userKey` 只作 headless 兜底；面板保存密钥时会迁移进凭据库并把配置里的副本置空。会话选中的专家持久化在 `~/.dsh/agent-memory-selections.json`（0600），插件重载或应用重启后保留。
+- 面板可观测：健康行下方显示最近一次召回（命中数 / 用到的层 / 耗时）、写回（字符数、是否带助手回复）与技能学习（status / 工具数）的结果；「记忆」页签按 L3→L0 只读浏览该专家的分层内容，可输入关键词做语义检索。Hub 返回的 `layer_counts` 会滞后，所以列表以实际返回为准。
+- 记忆纠错：`am_memory_update` 用 Hub 的 `chat-memory/layer-update` 覆盖某一条记忆（先用 `am_memory_search` 拿 id）。Hub 没有删除接口，因此测试数据只能覆盖、不能删除。
+- task 维度不适用：Hub 的 `chat-memory` 全部方法（team-assets / agent-fixed / layer / import / layer-update / search）都按 team+agent 作用域，没有 task 字段；`task/*` 是独立实体（任务 ↔ agent 关联），不参与记忆分区。所以本插件不做 task 选择。
 - 资产工具只读：知识库 / code-graph 走知识服务的 `tools/list` + `tools/call`，技能走内核 `/v3/skill/*`；user key 只在 Host 里加进请求头，不进 prompt、不进浏览器。
 - code-graph 是分支快照，需要某段代码此刻的精确内容时应读工作区源码；插件在工具描述里也这样要求模型。
 - 插件自带 `GET /plugins/agent-memory/health`（回连 Hub 校验 userkey 并汇总团队 / agent 数）与 `POST /plugins/agent-memory/config`（保存设置）；两条路由都只接受回环地址来源的浏览器请求，跨站请求返回 403。

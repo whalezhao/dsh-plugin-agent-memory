@@ -32,6 +32,52 @@ window.__ModuleLoader__.load({
 			maxWidth: '220px',
 		};
 
+
+		// Panel copy ships in both languages; the host half never renders text.
+		const EN = {
+			'Agent / 专家': 'Agents / experts',
+			'Hub 地址': 'Hub URL',
+			'专家记忆': 'Expert memory',
+			'保存': 'Save',
+			'保存中…': 'Saving…',
+			'内核地址（选填，默认 Hub 主机名:8420）': 'Kernel URL (optional, defaults to the Hub host on 8420)',
+			'列表刷新间隔（秒）': 'List refresh (seconds)',
+			'加载中…': 'Loading…',
+			'召回记忆并注入上下文': 'Recall memories into each turn',
+			'团队 / 专家': 'Teams / experts',
+			'实例 ID': 'Instance ID',
+			'对话结束后写回记忆库': 'Write each turn back to memory',
+			'把对话写回内核，用于技能自学习': 'Send each turn to the kernel for skill learning',
+			'按语义检索这一层': 'Search this layer',
+			'改写': 'rewrote',
+			'无': 'none',
+			'最近一次召回 / 写回 / 技能学习的结果': 'Last recall / write-back / skill-learning result',
+			'未知用户': 'unknown user',
+			'未配置：点右上「设置」填 Hub 地址与 userkey': 'Not configured: open Settings and enter the Hub URL and user key',
+			'检测中…': 'Checking…',
+			'检测连接': 'Test connection',
+			'检索': 'Search',
+			'每轮结束后把该轮对话（含工具调用与结果）写入内核，agent-memory 归档后抽取技能；内核按阈值归档，短回合不会立刻产出技能': 'Posts each finished turn (tool calls included) to the kernel so agent-memory can archive it and extract skills; archiving is threshold based, so a short turn produces nothing yet',
+			'没有取到团队，请检查连接设置': 'No teams returned: check the connection settings',
+			'清除选择': 'Clear selection',
+			'记忆': 'Memory',
+			'设置': 'Settings',
+			'该团队下没有 agent': 'This team has no agents',
+			'该团队下没有属于你的 agent，无法作为专家': 'This team has no agent owned by your user key',
+			'请选择专家': 'Choose expert',
+			'返回列表': 'Back',
+			'这一层没有内容（L1/L2/L3 需要内核异步提炼后才有）': 'Nothing in this layer yet (L1/L2/L3 arrive after the kernel distils them)',
+			'连接未检测': 'Not tested yet',
+			'连接设置': 'Connection settings',
+			'选择 agent-memory 专家': 'Pick an agent-memory expert',
+			'先在列表里选一个专家': 'Pick an expert in the list first',
+			'插件路由未就绪（404）：重新加载插件或刷新页面后重试': 'Plugin routes are not ready (404): reload the plugin or refresh the page',
+			'已保存（留空不修改）': 'Saved (leave empty to keep)',
+		};
+		let panelLang = 'zh';
+		const t = (zh) => (panelLang === 'en' ? (EN[zh] ?? zh) : zh);
+		const msg = (zh, en) => (panelLang === 'en' ? en : zh);
+
 		const panelStyle = {
 			position: 'absolute',
 			bottom: 'calc(100% + 8px)',
@@ -122,7 +168,7 @@ window.__ModuleLoader__.load({
 			});
 			const payload = await response.json().catch(() => null);
 			if (response.status === 404) {
-				throw new Error('插件路由未就绪（404）：重新加载插件或刷新页面后重试');
+				throw new Error(t('插件路由未就绪（404）：重新加载插件或刷新页面后重试'));
 			}
 			if (!response.ok) throw new Error(payload?.error ?? `HTTP ${response.status}`);
 			return payload;
@@ -140,10 +186,12 @@ window.__ModuleLoader__.load({
 			const [view, setView] = React.useState('list');
 			const [config, setConfig] = React.useState(null);
 			const [configured, setConfigured] = React.useState(true);
-			const [health, setHealth] = React.useState({ state: 'idle', text: '连接未检测' });
+			const [health, setHealth] = React.useState({ state: 'idle', text: t('连接未检测') });
 			const [form, setForm] = React.useState({ hubUrl: '', instanceId: '', kernelUrl: '', userKey: '' });
 			const [flags, setFlags] = React.useState({ injectMemory: true, writeMemory: false, skillLearning: false });
 			const [refreshMs, setRefreshMs] = React.useState(10000);
+			const [activity, setActivity] = React.useState(null);
+			const [memory, setMemory] = React.useState({ layer: 'L3', items: [], counts: null, query: '', loading: false });
 			const [saving, setSaving] = React.useState(false);
 
 			const loadState = React.useCallback(() => {
@@ -155,6 +203,7 @@ window.__ModuleLoader__.load({
 						setSelection(payload.selection ?? null);
 						setTeamId(payload.selection?.teamId ?? payload.teams?.[0]?.teamId ?? '');
 						setConfigured(payload.configured !== false);
+						setActivity(payload.activity ?? null);
 						if (Number.isFinite(payload.config?.refreshMs)) setRefreshMs(payload.config.refreshMs);
 						if (typeof payload.error === 'string' && payload.error !== '') setError(payload.error);
 						const current = payload.config ?? null;
@@ -182,7 +231,7 @@ window.__ModuleLoader__.load({
 			}, [sessionId]);
 
 			const checkHealth = React.useCallback(() => {
-				setHealth({ state: 'busy', text: '检测中…' });
+				setHealth({ state: 'busy', text: t('检测中…') });
 				json(`${ROUTE}/health`)
 					.then((payload) => {
 						const agents = (payload.teams ?? []).reduce((total, team) => total + (team.agents ?? 0), 0);
@@ -191,11 +240,17 @@ window.__ModuleLoader__.load({
 							state: down.length === 0 && payload.ok !== false ? 'ok' : 'bad',
 							text:
 								down.length === 0
-									? `已连接 · ${payload.user?.username ?? '未知用户'} · ${(payload.teams ?? []).length} 团队 / ${agents} agent`
-									: `部分服务不可用：${down.map((service) => `${service.name}(${service.detail})`).join('；')}`,
+									? msg(
+										`已连接 · ${payload.user?.username ?? t(t('未知用户'))} · ${(payload.teams ?? []).length} 团队 / ${agents} agent`,
+										`Connected · ${payload.user?.username ?? t(t('未知用户'))} · ${(payload.teams ?? []).length} teams / ${agents} agents`,
+									)
+									: msg(
+										`部分服务不可用：${down.map((service) => `${service.name}(${service.detail})`).join('；')}`,
+										`Some services are down: ${down.map((service) => `${service.name}(${service.detail})`).join('; ')}`,
+									),
 						});
 					})
-					.catch((failure) => setHealth({ state: 'bad', text: `连接失败：${String(failure.message ?? failure)}` }));
+					.catch((failure) => setHealth({ state: 'bad', text: msg(`连接失败：${String(failure.message ?? failure)}`, `Connection failed: ${String(failure.message ?? failure)}`) }));
 			}, []);
 
 			const saveConfig = React.useCallback(() => {
@@ -223,7 +278,10 @@ window.__ModuleLoader__.load({
 							loadState();
 							checkHealth();
 						}, 1200);
-						setHealth({ state: 'busy', text: `已保存（${(payload.saved ?? []).join(', ')}），正在重启插件…` });
+						setHealth({ state: 'busy', text: msg(
+							`已保存（${(payload.saved ?? []).join(', ')}），正在重启插件…`,
+							`Saved (${(payload.saved ?? []).join(', ')}) — restarting the plugin…`,
+						) });
 					})
 					.catch((failure) => setError(String(failure.message ?? failure)))
 					.finally(() => setSaving(false));
@@ -281,6 +339,23 @@ window.__ModuleLoader__.load({
 				[sessionId, teamId],
 			);
 
+			const loadMemory = React.useCallback(
+				(layer, query) => {
+					setMemory((prev) => ({ ...prev, layer, query, loading: true }));
+					const session = encodeURIComponent(String(sessionId ?? ''));
+					const q = encodeURIComponent(query);
+					json(`${ROUTE}/memory?session=${session}&layer=${layer}&query=${q}`)
+						.then((payload) => {
+							setMemory({ layer, query, items: payload.items ?? [], counts: payload.counts ?? null, loading: false });
+						})
+						.catch((failure) => {
+							setMemory({ layer, query, items: [], counts: null, loading: false });
+							setError(String(failure.message ?? failure));
+						});
+				},
+				[sessionId],
+			);
+
 			const clear = React.useCallback(() => {
 				json(`${ROUTE}/select`, {
 					method: 'POST',
@@ -294,7 +369,7 @@ window.__ModuleLoader__.load({
 					.catch((failure) => setError(String(failure.message ?? failure)));
 			}, [sessionId]);
 
-			const label = selection ? `专家：${selection.agentName}` : '请选择专家';
+			const label = selection ? msg(`专家：${selection.agentName}`, `Expert: ${selection.agentName}`) : t(t('请选择专家'));
 			const healthColor =
 				health.state === 'ok' ? '#2e7d32' : health.state === 'bad' ? '#c0392b' : 'rgba(128,128,128,0.85)';
 
@@ -302,7 +377,7 @@ window.__ModuleLoader__.load({
 				'button',
 				{
 					type: 'button',
-					title: selection ? `${selection.teamName} / ${selection.agentName}` : '选择 agent-memory 专家',
+					title: selection ? `${selection.teamName} / ${selection.agentName}` : t('选择 agent-memory 专家'),
 					style: chipStyle,
 					onClick: () => {
 						const next = !open;
@@ -364,6 +439,54 @@ window.__ModuleLoader__.load({
 				),
 			);
 
+			const activityText = (() => {
+				if (!activity) return '';
+				const parts = [];
+				if (activity.recall) {
+					parts.push(msg(
+						`召回 ${activity.recall.hits} 条（${activity.recall.layers || t(t('无'))}）${activity.recall.ms}ms`,
+						`recalled ${activity.recall.hits} (${activity.recall.layers || t(t('无'))}) ${activity.recall.ms}ms`,
+					));
+				}
+				if (activity.write) {
+					const write = activity.write;
+					parts.push(
+						write.ok === true
+							? msg(
+								`写回 ${write.chars ?? 0} 字${write.replyChars ? `+助手 ${write.replyChars} 字` : ''}`,
+								`wrote back ${write.chars ?? 0} chars${write.replyChars ? ` (+${write.replyChars} from the reply)` : ''}`,
+							)
+							: write.skipped
+								? msg(`写回跳过（${write.chars ?? 0} 字）`, `write-back skipped (${write.chars ?? 0} chars)`)
+								: msg('写回失败', 'write-back failed'),
+					);
+				}
+				if (activity.learn) {
+					const learn = activity.learn;
+					parts.push(
+						learn.ok === true
+							? msg(
+								`学习 ${learn.status ?? 'ok'}${learn.tools ? `（${learn.tools} 工具）` : ''}`,
+								`learned ${learn.status ?? 'ok'}${learn.tools ? ` (${learn.tools} tools)` : ''}`,
+							)
+							: msg('学习失败', 'skill learning failed'),
+					);
+				}
+				if (activity.update) parts.push(msg(`改写 ${activity.update.layer} 记忆`, `rewrote a ${activity.update.layer} memory`));
+				return parts.join(' · ');
+			})();
+
+			const activityLine = activityText
+				? h(
+						'div',
+						{
+							style: { padding: '0 8px 4px', fontSize: '10px', opacity: 0.7, lineHeight: '1.4' },
+							title: t('最近一次召回 / 写回 / 技能学习的结果'),
+						},
+						activityText,
+					)
+				: null;
+
 			const header = h(
 				'div',
 				{
@@ -374,15 +497,39 @@ window.__ModuleLoader__.load({
 						padding: '2px 8px 2px',
 					},
 				},
-				h('span', { style: { fontSize: '11px', opacity: 0.6 } }, view === 'settings' ? '连接设置' : '团队 / 专家'),
 				h(
-					'button',
-					{
-						type: 'button',
-						style: linkButtonStyle,
-						onClick: () => setView(view === 'settings' ? 'list' : 'settings'),
-					},
-					view === 'settings' ? '返回列表' : '设置',
+					'span',
+					{ style: { fontSize: '11px', opacity: 0.6 } },
+					view === 'settings' ? t('连接设置') : view === 'memory' ? t('专家记忆') : t('团队 / 专家'),
+				),
+				h(
+					'div',
+					{ style: { display: 'flex', gap: '8px' } },
+					h(
+						'button',
+						{
+							type: 'button',
+							style: { ...linkButtonStyle, fontWeight: view === 'memory' ? 600 : 400 },
+							onClick: () => {
+								if (view === 'memory') {
+									setView('list');
+									return;
+								}
+								setView('memory');
+								loadMemory(memory.layer, memory.query);
+							},
+						},
+						view === 'memory' ? t('返回列表') : t('记忆'),
+					),
+					h(
+						'button',
+						{
+							type: 'button',
+							style: { ...linkButtonStyle, fontWeight: view === 'settings' ? 600 : 400 },
+							onClick: () => setView(view === 'settings' ? 'list' : 'settings'),
+						},
+						view === 'settings' ? t('返回列表') : t('设置'),
+					),
 				),
 			);
 
@@ -392,7 +539,7 @@ window.__ModuleLoader__.load({
 				h(
 					'label',
 					{ style: fieldStyle },
-					h('span', { style: fieldLabelStyle }, 'Hub 地址'),
+					h('span', { style: fieldLabelStyle }, t('Hub 地址')),
 					h('input', {
 						style: inputStyle,
 						type: 'text',
@@ -404,7 +551,7 @@ window.__ModuleLoader__.load({
 				h(
 					'label',
 					{ style: fieldStyle },
-					h('span', { style: fieldLabelStyle }, '实例 ID'),
+					h('span', { style: fieldLabelStyle }, t('实例 ID')),
 					h('input', {
 						style: inputStyle,
 						type: 'text',
@@ -416,7 +563,7 @@ window.__ModuleLoader__.load({
 				h(
 					'label',
 					{ style: fieldStyle },
-					h('span', { style: fieldLabelStyle }, '内核地址（选填，默认 Hub 主机名:8420）'),
+					h('span', { style: fieldLabelStyle }, t('内核地址（选填，默认 Hub 主机名:8420）')),
 					h('input', {
 						style: inputStyle,
 						type: 'text',
@@ -433,7 +580,7 @@ window.__ModuleLoader__.load({
 						style: inputStyle,
 						type: 'password',
 						value: form.userKey,
-						placeholder: config?.userKeySet ? `已保存 ${config.userKeyHint ?? ''}（留空不修改）` : 'sk-mem-...',
+						placeholder: config?.userKeySet ? msg(`已保存 ${config.userKeyHint ?? ''}（留空不修改）`, `Saved ${config.userKeyHint ?? ''} (leave empty to keep)`) : 'sk-mem-...',
 						onChange: (event) => setForm({ ...form, userKey: event.target.value }),
 					}),
 				),
@@ -445,7 +592,7 @@ window.__ModuleLoader__.load({
 						checked: flags.injectMemory,
 						onChange: (event) => setFlags({ ...flags, injectMemory: event.target.checked }),
 					}),
-					h('span', { style: { fontSize: '12px' } }, '召回记忆并注入上下文'),
+					h('span', { style: { fontSize: '12px' } }, t('召回记忆并注入上下文')),
 				),
 				h(
 					'label',
@@ -455,13 +602,13 @@ window.__ModuleLoader__.load({
 						checked: flags.writeMemory,
 						onChange: (event) => setFlags({ ...flags, writeMemory: event.target.checked }),
 					}),
-					h('span', { style: { fontSize: '12px' } }, '对话结束后写回记忆库'),
+					h('span', { style: { fontSize: '12px' } }, t('对话结束后写回记忆库')),
 				),
 				h(
 					'label',
 					{
 						style: { ...fieldStyle, display: 'flex', alignItems: 'flex-start', gap: '6px' },
-						title: '每轮结束后把该轮对话（含工具调用与结果）写入内核，agent-memory 归档后抽取技能；内核按阈值归档，短回合不会立刻产出技能',
+						title: t('每轮结束后把该轮对话（含工具调用与结果）写入内核，agent-memory 归档后抽取技能；内核按阈值归档，短回合不会立刻产出技能'),
 					},
 					h('input', {
 						type: 'checkbox',
@@ -472,13 +619,13 @@ window.__ModuleLoader__.load({
 					h(
 						'span',
 						{ style: { fontSize: '12px' } },
-						'把对话写回内核，用于技能自学习',
+						t('把对话写回内核，用于技能自学习'),
 					),
 				),
 				h(
 					'label',
 					{ style: fieldStyle },
-					h('span', { style: fieldLabelStyle }, '列表刷新间隔（秒）'),
+					h('span', { style: fieldLabelStyle }, t('列表刷新间隔（秒）')),
 					h('input', {
 						style: inputStyle,
 						type: 'number',
@@ -504,10 +651,97 @@ window.__ModuleLoader__.load({
 							disabled: saving,
 							onClick: saveConfig,
 						},
-						saving ? '保存中…' : '保存',
+						saving ? t('保存中…') : t('保存'),
 					),
-					h('button', { type: 'button', style: buttonStyle, onClick: checkHealth }, '检测连接'),
+					h('button', { type: 'button', style: buttonStyle, onClick: checkHealth }, t('检测连接')),
 				),
+			);
+
+			const memoryView = h(
+				'div',
+				null,
+				h(
+					'div',
+					{ style: { display: 'flex', gap: '10px', padding: '0 8px 4px' } },
+					...['L3', 'L2', 'L1', 'L0'].map((layer) =>
+						h(
+							'button',
+							{
+								key: layer,
+								type: 'button',
+								style: { ...linkButtonStyle, fontWeight: memory.layer === layer ? 600 : 400 },
+								onClick: () => loadMemory(layer, memory.query),
+							},
+							layer,
+						),
+					),
+				),
+				memory.counts
+					? h(
+							'div',
+							{ style: { ...mutedStyle, padding: '0 8px 4px' } },
+							msg(
+								`Hub 记录的计数（可能滞后）：L0 ${memory.counts.L0_messages ?? 0} · L1 ${memory.counts.L1 ?? 0} · L2 ${memory.counts.L2 ?? 0} · L3 ${memory.counts.L3 ?? 0}`,
+								`Hub counters (may lag): L0 ${memory.counts.L0_messages ?? 0} · L1 ${memory.counts.L1 ?? 0} · L2 ${memory.counts.L2 ?? 0} · L3 ${memory.counts.L3 ?? 0}`,
+							),
+						)
+					: null,
+				h(
+					'div',
+					{ style: { padding: '0 8px 4px', display: 'flex', gap: '6px' } },
+					h('input', {
+						style: { ...inputStyle, flex: '1 1 auto', fontSize: '11px' },
+						type: 'search',
+						placeholder: t('按语义检索这一层'),
+						value: memory.query,
+						onChange: (event) => setMemory({ ...memory, query: event.target.value }),
+						onKeyDown: (event) => {
+							if (event.key === 'Enter') loadMemory(memory.layer, memory.query);
+						},
+					}),
+					h(
+						'button',
+						{
+							type: 'button',
+							style: linkButtonStyle,
+							onClick: () => loadMemory(memory.layer, memory.query),
+						},
+						t('检索'),
+					),
+				),
+				memory.loading ? h('div', { style: mutedStyle }, t('加载中…')) : null,
+				h(
+					'div',
+					{ style: { maxHeight: '260px', overflowY: 'auto' } },
+					...memory.items.map((item) =>
+						h(
+							'div',
+							{
+								key: item.id || `${item.createdAt}-${item.body.slice(0, 12)}`,
+								style: {
+									padding: '4px 8px',
+									fontSize: '11px',
+									borderBottom: '1px solid var(--dsw-alias-border-subtle, rgba(128,128,128,0.14))',
+								},
+							},
+							h(
+								'div',
+								{ style: { opacity: 0.55, fontSize: '10px' } },
+								`${item.role || 'memory'}${item.createdAt ? ` · ${String(item.createdAt).slice(0, 10)}` : ''}${
+									typeof item.score === 'number' ? ` · ${item.score.toFixed(3)}` : ''
+								}`,
+							),
+							h('div', { style: { lineHeight: '1.45', whiteSpace: 'normal' } }, item.body.slice(0, 240)),
+						),
+					),
+				),
+				memory.items.length === 0 && !memory.loading
+					? h(
+							'div',
+							{ style: mutedStyle },
+							selection ? t('这一层没有内容（L1/L2/L3 需要内核异步提炼后才有）') : t('先在列表里选一个专家'),
+						)
+					: null,
 			);
 
 			const listView = h(
@@ -537,14 +771,14 @@ window.__ModuleLoader__.load({
 					),
 				),
 				configured === false
-					? h('div', { style: mutedStyle }, '未配置：点右上「设置」填 Hub 地址与 userkey')
+					? h('div', { style: mutedStyle }, t('未配置：点右上「设置」填 Hub 地址与 userkey'))
 					: teams.length === 0
-						? h('div', { style: mutedStyle }, '没有取到团队，请检查连接设置')
+						? h('div', { style: mutedStyle }, t('没有取到团队，请检查连接设置'))
 						: null,
 				teams.length === 0
 					? null
-					: h('div', { style: { ...mutedStyle, marginTop: '4px' } }, 'Agent / 专家'),
-				busy ? h('div', { style: mutedStyle }, '加载中…') : null,
+					: h('div', { style: { ...mutedStyle, marginTop: '4px' } }, t('Agent / 专家')),
+				busy ? h('div', { style: mutedStyle }, t('加载中…')) : null,
 				...visibleAgents.map((agent) =>
 					h(
 						'button',
@@ -569,14 +803,14 @@ window.__ModuleLoader__.load({
 					? h(
 							'div',
 							{ style: mutedStyle },
-							agents.length === 0 ? '该团队下没有 agent' : '该团队下没有属于你的 agent，无法作为专家',
+							agents.length === 0 ? t('该团队下没有 agent') : t('该团队下没有属于你的 agent，无法作为专家'),
 						)
 					: null,
 				selection
 					? h(
 							'button',
 							{ type: 'button', style: { ...rowStyle, opacity: 0.7, marginTop: '4px' }, onClick: clear },
-							'清除选择',
+							t('清除选择'),
 						)
 					: null,
 			);
@@ -590,8 +824,9 @@ window.__ModuleLoader__.load({
 							'div',
 							{ style: panelStyle },
 							healthLine,
+							activityLine,
 							header,
-							view === 'settings' ? settingsView : listView,
+							view === 'settings' ? settingsView : view === 'memory' ? memoryView : listView,
 							error ? h('div', { style: { ...mutedStyle, color: '#c0392b' } }, error) : null,
 						)
 					: null,
@@ -601,6 +836,27 @@ window.__ModuleLoader__.load({
 		return {
 			inject: ['slots'],
 			apply(ctx) {
+				const locale = (() => {
+					try {
+						return ctx.get('locale');
+					} catch {
+						return undefined;
+					}
+				})();
+				const readLang = (snapshot) => {
+					const value = snapshot?.locale ?? snapshot?.language ?? '';
+					return String(value).toLowerCase().startsWith('en') ? 'en' : 'zh';
+				};
+				if (locale !== undefined) {
+					try {
+						panelLang = readLang(locale.getSnapshot?.());
+						locale.subscribe?.((snapshot) => {
+							panelLang = readLang(snapshot);
+						});
+					} catch {
+						/* locale is advisory: the panel falls back to Chinese */
+					}
+				}
 				ctx.slots.inject('conversation.input.left', () =>
 					ctx.slots.register(
 						{

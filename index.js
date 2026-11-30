@@ -12,7 +12,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, rmSync, statSync } from 'node:fs';
+import { appendFileSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import z from '@deepseek-ai/schemastery';
 
@@ -20,6 +20,10 @@ import z from '@deepseek-ai/schemastery';
 const DEFAULT_REFRESH_MS = 10 * 1000;
 const LAYERS = ['L3', 'L2', 'L1', 'L0'];
 const DEBUG_LOG_LIMIT = 256 * 1024;
+/** Explicit expert choices outlive the process: a plugin reload or an app restart must not
+ *  silently drop the user back to 「请选择专家」 mid-conversation. */
+const SELECTIONS_FILE = `${homedir()}/.dsh/agent-memory-selections.json`;
+const SELECTIONS_LIMIT = 200;
 
 /**
  * Configuration schema shown on this plugin's detail page and validated at activation.
@@ -34,7 +38,11 @@ export const Config = z.object({
 	userKey: z.string().role('secret').default('').description('Memory Hub userkey（请求头 X-Tdai-User-Key）'),
 	defaultAgentId: z.string().default('').description('未选择专家时默认使用的 agent id；留空则等用户在面板里选择'),
 	injectMemory: z.boolean().default(true).description('每轮对话前召回该专家的记忆并注入上下文'),
-	writeMemory: z.boolean().default(false).description('每轮对话结束后把用户消息写回记忆库'),
+	writeMemory: z.boolean().default(false).description('每轮对话结束后把本轮内容写回记忆库'),
+	writeAssistant: z
+		.boolean()
+		.default(true)
+		.description('写回时带上助手回复（官方 tdai-memory 按 user_query + assistant reply 成对写入 L0；关掉则只写用户消息）'),
 	topK: z.number().min(1).max(10).step(1).default(4).description('每次召回的记忆条数'),
 	layers: z
 		.string()
@@ -60,7 +68,7 @@ export const Config = z.object({
 	debug: z.boolean().default(false).description('把召回/写回诊断写入 ~/.dsh/agent-memory-debug.log'),
 });
 
-function textOf(value) {
+export function textOf(value) {
 	if (typeof value === 'string') return value;
 	if (!Array.isArray(value)) return '';
 	return value
@@ -69,7 +77,7 @@ function textOf(value) {
 		.join('\n');
 }
 
-function lastUserText(messages) {
+export function lastUserText(messages) {
 	let fallback = '';
 	for (let index = messages.length - 1; index >= 0; index -= 1) {
 		const message = messages[index];
@@ -91,7 +99,7 @@ const WRITE_NOISE = [
 	/^<skill_content>/,
 ];
 
-function writeBackText(text) {
+export function writeBackText(text) {
 	const trimmed = text.trim();
 	if (trimmed === '') return '';
 	if (WRITE_NOISE.some((pattern) => pattern.test(trimmed))) return '';
@@ -105,7 +113,7 @@ function writeBackText(text) {
  * The per-turn injection layers. Official proxy injects L3 (persona) + L2 (scene index)
  * only; L0/L1 stay on demand through tools, which protects the prompt cache.
  */
-function parseLayers(value) {
+export function parseLayers(value) {
 	const allowed = new Set(LAYERS);
 	const picked = String(value ?? '')
 		.split(/[,\s]+/)
@@ -114,7 +122,7 @@ function parseLayers(value) {
 	return picked.length > 0 ? picked : ['L3', 'L2'];
 }
 
-function normalizeConfig(config) {
+export function normalizeConfig(config) {
 	const value = config ?? {};
 	return {
 		hubUrl: String(value.hubUrl ?? '').replace(/\/+$/, ''),
@@ -123,6 +131,7 @@ function normalizeConfig(config) {
 		defaultAgentId: typeof value.defaultAgentId === 'string' ? value.defaultAgentId : '',
 		injectMemory: value.injectMemory !== false,
 		writeMemory: value.writeMemory === true,
+		writeAssistant: value.writeAssistant !== false,
 		topK: Number.isFinite(value.topK) ? Math.max(1, Math.min(10, value.topK)) : 4,
 		layers: parseLayers(value.layers),
 		timeoutMs: Number.isFinite(value.timeoutMs) ? Math.max(1000, value.timeoutMs) : 6000,
@@ -139,16 +148,55 @@ export const inject = ['tools'];
 
 export function apply(ctx, config) {
 	const settings = normalizeConfig(config);
-	// A published bundle ships no Hub address or key, so an unconfigured install must still
-	// start: the routes below answer `/state` and `/config` so the settings form can be reached.
-	const configured = settings.hubUrl !== '' && settings.userKey !== '';
-	if (!configured) ctx.logger?.warn?.('[agent-memory] hubUrl/userKey missing; integration stays idle until configured');
+	const configured = settings.hubUrl !== '';
 
-	const headers = {
-		'X-Tdai-Service-Id': settings.instanceId,
-		'X-Tdai-User-Key': settings.userKey,
-		'Content-Type': 'application/json',
-	};
+	/**
+	 * The user key is a secret: it belongs in the credentials store, not in the profile's
+	 * `cordis.patch.yml` where a backup or a shared profile would leak it. The config field
+	 * remains a fallback for older installs and for headless use.
+	 */
+	const CREDENTIAL_KEY = 'dsh-plugin-agent-memory/user-key';
+	let cachedUserKey = '';
+	async function credentialsStore() {
+		const store = ctx.get('credentials');
+		return store !== undefined && typeof store.readRecord === 'function' ? store : null;
+	}
+	async function readStoredUserKey() {
+		const store = await credentialsStore();
+		if (store === null) return '';
+		try {
+			const record = await store.readRecord(CREDENTIAL_KEY);
+			if (record === undefined || record === null) return '';
+			const value = record.kind === 'grant' ? record.payload?.userKey : undefined;
+			return typeof value === 'string' ? value : '';
+		} catch {
+			return '';
+		}
+	}
+	async function saveStoredUserKey(value) {
+		const store = await credentialsStore();
+		if (store === null || typeof store.modifyRecord !== 'function') return false;
+		await store.modifyRecord(CREDENTIAL_KEY, async () =>
+			value === '' ? undefined : { kind: 'grant', payload: { userKey: value, savedAt: Date.now() } },
+		);
+		cachedUserKey = value;
+		return true;
+	}
+	async function userKey() {
+		if (cachedUserKey !== '') return cachedUserKey;
+		const stored = await readStoredUserKey();
+		cachedUserKey = stored !== '' ? stored : settings.userKey;
+		return cachedUserKey;
+	}
+	async function authHeaders() {
+		const key = await userKey();
+		if (key === '') throw new Error('Memory Hub userkey 未配置：请在插件设置里填写 userKey');
+		return {
+			'X-Tdai-Service-Id': settings.instanceId,
+			'X-Tdai-User-Key': key,
+			'Content-Type': 'application/json',
+		};
+	}
 
 	const state = {
 		teams: [],
@@ -163,7 +211,40 @@ export function apply(ctx, config) {
 		learnChains: new Map(),
 		lastInjection: new Map(),
 		lastUser: new Map(),
+		activity: new Map(),
 	};
+
+	(function loadSelections() {
+		try {
+			const raw = readFileSync(SELECTIONS_FILE, 'utf8');
+			const parsed = JSON.parse(raw);
+			if (parsed === null || typeof parsed !== 'object') return;
+			for (const [sessionId, value] of Object.entries(parsed)) {
+				if (typeof sessionId !== 'string' || value === null || typeof value !== 'object') continue;
+				if (typeof value.teamId !== 'string' || typeof value.agentId !== 'string') continue;
+				state.selections.set(sessionId, {
+					teamId: value.teamId,
+					teamName: String(value.teamName ?? ''),
+					agentId: value.agentId,
+					agentName: String(value.agentName ?? ''),
+				});
+			}
+		} catch {
+			/* a missing or corrupt file just means "no saved choices" */
+		}
+	})();
+
+	function saveSelections() {
+		try {
+			const entries = [...state.selections.entries()].slice(-SELECTIONS_LIMIT);
+			const payload = Object.fromEntries(entries);
+			const temp = `${SELECTIONS_FILE}.tmp`;
+			writeFileSync(temp, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
+			renameSync(temp, SELECTIONS_FILE);
+		} catch (error) {
+			debug({ at: 'selection-save-error', message: String(error?.message ?? error) });
+		}
+	}
 
 	function debug(entry) {
 		if (settings.debug === false) return;
@@ -177,9 +258,16 @@ export function apply(ctx, config) {
 		}
 	}
 
+	/** Merges one observation into the per-session activity record the panel renders. */
+	function noteActivity(sessionId, patch) {
+		if (sessionId === '') return;
+		const current = state.activity.get(sessionId) ?? {};
+		state.activity.set(sessionId, { ...current, ...patch, at: Date.now() });
+	}
+
 	async function hub(rpc, body) {
 		if (settings.hubUrl === '') throw new Error('Memory Hub 地址未配置：请先在插件设置里填 hubUrl');
-		if (settings.userKey === '') throw new Error('Memory Hub userkey 未配置：请先在插件设置里填 userKey');
+		const headers = await authHeaders();
 		const response = await fetch(`${settings.hubUrl}/api/v1/meta/${rpc}`, {
 			method: 'POST',
 			headers,
@@ -193,6 +281,7 @@ export function apply(ctx, config) {
 	}
 
 	async function chatMemory(method, body) {
+		const headers = await authHeaders();
 		const response = await fetch(`${settings.hubUrl}/api/v1/chat-memory/${method}`, {
 			method: 'POST',
 			headers,
@@ -207,7 +296,7 @@ export function apply(ctx, config) {
 
 	async function identity() {
 		if (state.identity !== null) return state.identity;
-		const verified = await hub('auth/verify', { user_key: settings.userKey });
+		const verified = await hub('auth/verify', { user_key: await userKey() });
 		const userId = verified?.user?.user_id;
 		if (typeof userId !== 'string' || userId === '') throw new Error('auth/verify returned no user_id');
 		state.identity = { userId, username: verified.user.username ?? '' };
@@ -292,7 +381,7 @@ export function apply(ctx, config) {
 				const body = typeof item.body === 'string' ? item.body.trim() : '';
 				if (body === '' || seen.has(body)) continue;
 				seen.add(body);
-				collected.push({ layer, body });
+				collected.push({ layer, body, id: typeof item.id === 'string' ? item.id : '' });
 				if (collected.length >= limit * 2) break;
 			}
 			if (collected.length >= limit) break;
@@ -326,10 +415,11 @@ export function apply(ctx, config) {
 	async function kernel(path, body) {
 		const base = kernelBase();
 		if (base === '') throw new Error('内核地址未配置：请在插件设置里填 kernelUrl');
-		if (settings.userKey === '') throw new Error('Memory Hub userkey 未配置：请在插件设置里填 userKey');
+		const key = await userKey();
+		if (key === '') throw new Error('Memory Hub userkey 未配置：请在插件设置里填 userKey');
 		const response = await fetch(`${base}${path}`, {
 			method: 'POST',
-			headers: { ...headers, Authorization: `Bearer ${settings.userKey}` },
+			headers: { ...(await authHeaders()), Authorization: `Bearer ${key}` },
 			body: JSON.stringify(body ?? {}),
 			signal: AbortSignal.timeout(settings.timeoutMs * 2),
 		});
@@ -419,6 +509,14 @@ export function apply(ctx, config) {
 			: text;
 	}
 
+	/** `updated_at` is the index build time; the model must know a snapshot can lag HEAD. */
+	function freshness(item) {
+		const stamp = item.updated_at ?? item.created_at ?? '';
+		if (typeof stamp !== 'string' || stamp === '') return '';
+		const day = stamp.slice(0, 10);
+		return day === '' ? '' : ` · 索引 ${day}`;
+	}
+
 	function knowledgeListText(selection, items, options = {}) {
 		const kind = options.kind === 'wiki' || options.kind === 'code-graph' ? options.kind : '';
 		const needle = String(options.filter ?? '').trim().toLowerCase();
@@ -441,15 +539,19 @@ export function apply(ctx, config) {
 					typeof item.summary === 'string' && item.summary !== ''
 						? ` — ${item.summary.replace(/\s+/g, ' ').slice(0, 160)}`
 						: '';
-				lines.push(`- ${item.knowledge_id} ${item.name}${about}`);
+				lines.push(`- ${item.knowledge_id} ${item.name}${freshness(item)}${about}`);
 			}
 		}
 		if (graphs.length > 0) {
 			// The team can hold dozens of repositories; show a slice and let the model filter.
 			const shown = needle === '' ? graphs.slice(0, 20) : graphs;
-			lines.push(`code-graph（${graphs.length} 个仓库；repo 与当前工作区一致时才值得查）:`);
+			lines.push(
+				`code-graph（${graphs.length} 个仓库；repo 与当前工作区一致时才值得查；索引是分支快照，可能落后 HEAD）:`,
+			);
 			for (const item of shown) {
-				lines.push(`- ${item.knowledge_id} ${item.name} (${item.branch ?? 'main'}) ${item.repo_url ?? ''}`.trim());
+				lines.push(
+					`- ${item.knowledge_id} ${item.name} (${item.branch ?? 'main'})${freshness(item)} ${item.repo_url ?? ''}`.trim(),
+				);
 			}
 			if (shown.length < graphs.length) {
 				lines.push(`…另有 ${graphs.length - shown.length} 个仓库未列出，传 filter 按仓库名过滤。`);
@@ -493,7 +595,16 @@ export function apply(ctx, config) {
 				// when the user repeats the same question.
 				const dedupeKey = `${sessionId}:${selection.agentId}:${query}`;
 				if (state.lastInjection.get(sessionId) === dedupeKey) return decision;
+				const recallStartedAt = Date.now();
 				const hits = await recall(selection, query);
+				const recallRecord = {
+					agentId: selection.agentId,
+					agentName: selection.agentName,
+					hits: hits.length,
+					layers: [...new Set(hits.map((hit) => hit.layer))].join(','),
+					ms: Date.now() - recallStartedAt,
+				};
+				noteActivity(sessionId, { recall: recallRecord });
 				debug({ at: 'recall', sessionId, agent: selection.agentId, query: query.slice(0, 60), hits: hits.length });
 				if (hits.length === 0) return decision;
 				state.lastInjection.set(sessionId, dedupeKey);
@@ -576,24 +687,31 @@ export function apply(ctx, config) {
 	}, 'agent-memory: tool call capture');
 
 	ctx.effect(() => {
-		async function writeMemory(sessionId, text) {
+		async function writeMemory(sessionId, text, reply) {
 			try {
 				const selection = await selectionFor(sessionId);
 				if (selection === null) return;
+				// The official tdai-memory extractor writes L0 as a user_query + assistant reply
+				// pair; a user-only record loses what the answer actually concluded.
+				const messages = [{ role: 'user', content: text }];
+				const answer = settings.writeAssistant === true ? reply.trim() : '';
+				if (answer !== '') messages.push({ role: 'assistant', content: answer.slice(0, 12000) });
 				const data = await chatMemory('import', {
 					team_id: selection.teamId,
 					agent_id: selection.agentId,
 					session_id: sessionId,
-					messages: [{ role: 'user', content: text }],
+					messages,
 				});
-				debug({
-					at: 'write',
-					sessionId,
-					agent: selection.agentId,
+				const record = {
 					chars: text.length,
+					replyChars: answer.length,
 					accepted: data.accepted_count ?? null,
-				});
+					ok: true,
+				};
+				noteActivity(sessionId, { write: record });
+				debug({ at: 'write', sessionId, agent: selection.agentId, ...record });
 			} catch (error) {
+				noteActivity(sessionId, { write: { ok: false, error: String(error?.message ?? error) } });
 				debug({ at: 'write-error', sessionId, message: String(error?.message ?? error) });
 			}
 		}
@@ -621,16 +739,17 @@ export function apply(ctx, config) {
 					session_id: sessionId,
 					messages,
 				});
-				debug({
-					at: 'learn',
-					sessionId,
-					agent: selection.agentId,
+				const record = {
 					chars: userText.length + assistantText.length,
 					tools: toolEntries.length,
 					status: data.status ?? null,
 					archived: data.archived?.reason ?? null,
-				});
+					ok: true,
+				};
+				noteActivity(sessionId, { learn: record });
+				debug({ at: 'learn', sessionId, agent: selection.agentId, ...record });
 			} catch (error) {
+				noteActivity(sessionId, { learn: { ok: false, error: String(error?.message ?? error) } });
 				debug({ at: 'learn-error', sessionId, message: String(error?.message ?? error) });
 			}
 		}
@@ -647,9 +766,10 @@ export function apply(ctx, config) {
 
 			if (settings.writeMemory === true) {
 				if (userText.length < 20) {
+					noteActivity(sessionId, { write: { ok: false, skipped: 'too-short', chars: userText.length } });
 					debug({ at: 'write-skip', sessionId, reason: 'too-short', chars: userText.length });
 				} else {
-					void writeMemory(sessionId, userText);
+					void writeMemory(sessionId, userText, assistantText);
 				}
 			}
 			if (settings.skillLearning !== true) return;
@@ -784,7 +904,12 @@ export function apply(ctx, config) {
 					if (hits.length === 0) {
 						return `在「${scope.teamName}」/ ${scope.agentId || '默认 agent'} 的 ${layers.join('/')} 层没有命中。`;
 					}
-					return hits.map((hit, index) => `${index + 1}. (${hit.layer}) ${hit.body}`).join('\n');
+					return hits
+						.map(
+							(hit, index) =>
+								`${index + 1}. (${hit.layer}) ${hit.body}${hit.id === '' ? '' : `\n   id=${hit.id}`}`,
+						)
+						.join('\n');
 				},
 		});
 		register({
@@ -845,6 +970,43 @@ export function apply(ctx, config) {
 					const content = typeof data.content === 'string' ? data.content : '';
 					if (content === '') return `技能 ${data.name ?? skillId} 没有正文内容。`;
 					return clip(`# 技能 ${data.name ?? skillId}（id=${skillId} v${data.version ?? '?'}）\n\n${content}`);
+				},
+		});
+		register({
+				name: 'am_memory_update',
+				description:
+					'改写当前专家记忆库里的一条 L1（原子记忆）或 L2（场景文件）记忆。先用 am_memory_search 拿到该条的 id 与层，再传新正文；用于纠正过时或错误的约定。L0 原文只读，L3 是整块内容（Hub 不接受按条改写），两者都会被拒绝。Hub 没有删除接口，只能用改写覆盖内容。',
+				parameters: {
+					type: 'object',
+					properties: {
+						layer: { type: 'string', description: '只能传 L1 或 L2（L0 原文只读、L3 为整块内容，Hub 拒绝按条改写）。' },
+						id: { type: 'string', description: '记忆条目 id，来自 am_memory_search 的 id= 行。' },
+						content: { type: 'string', description: '新的正文内容（整条覆盖）。' },
+					},
+					required: ['layer', 'id', 'content'],
+					additionalProperties: false,
+				},
+				output: textOutput,
+				isConcurrencySafe: () => false,
+				async execute(args, exec) {
+					const layer = String(args.layer ?? '').trim().toUpperCase();
+					const id = String(args.id ?? '').trim();
+					const content = String(args.content ?? '').trim();
+					if (layer === 'L0') {
+						throw new Error('L0 是原始对话，Hub 不支持按条改写（layer-update 对 L0 返回 INVALID_LAYER）');
+					}
+					if (layer === 'L3') {
+						throw new Error('L3 是整块内容，layer-update 会覆盖全部 L3（Hub 不接受按条改写），已拒绝');
+					}
+					if (layer !== 'L1' && layer !== 'L2') throw new Error('layer 只能是 L1 或 L2');
+					if (id === '') throw new Error('id 不能为空');
+					if (content === '') throw new Error('content 不能为空');
+					const scope = await toolScope(exec);
+					if (!scope.agentId) throw new Error('当前会话还没有选专家：请先在「请选择专家」里选一个，再改写它的记忆');
+					const block = await blockId(scope.teamId, scope.agentId);
+					await chatMemory('layer-update', { block_id: block, layer, id, content });
+					noteActivity(String(exec?.agent?.id ?? ''), { update: { at: Date.now(), layer, id, chars: content.length } });
+					return `已改写 ${layer} 记忆 ${id}（${content.length} 字符）。`;
 				},
 		});
 		return () => {
@@ -957,6 +1119,8 @@ export function apply(ctx, config) {
 					}
 					const url = new URL(request.url ?? '/', 'http://localhost');
 					const sessionId = url.searchParams.get('session') ?? '';
+					const activeKey = await userKey();
+					const credentialBacked = (await readStoredUserKey()) !== '';
 					try {
 						let knownTeams = [];
 						let loadError = '';
@@ -975,11 +1139,12 @@ export function apply(ctx, config) {
 							config: {
 								hubUrl: settings.hubUrl,
 								instanceId: settings.instanceId,
-								userKeySet: settings.userKey !== '',
-								userKeyHint:
-									settings.userKey === '' ? '' : `****${settings.userKey.slice(-4)}`,
+								userKeySet: activeKey !== '',
+								userKeySource: credentialBacked ? 'credentials' : activeKey === '' ? 'none' : 'config',
+								userKeyHint: activeKey === '' ? '' : `****${activeKey.slice(-4)}`,
 								injectMemory: settings.injectMemory,
 								writeMemory: settings.writeMemory,
+								writeAssistant: settings.writeAssistant,
 								topK: settings.topK,
 								layers: settings.layers.join(','),
 								refreshMs: settings.refreshMs,
@@ -988,6 +1153,7 @@ export function apply(ctx, config) {
 								skillLearning: settings.skillLearning,
 								debug: settings.debug,
 							},
+							activity: sessionId === '' ? null : (state.activity.get(sessionId) ?? null),
 						});
 					} catch (error) {
 						reply(response, 502, { error: String(error?.message ?? error) });
@@ -1118,13 +1284,18 @@ export function apply(ctx, config) {
 					if (typeof body.instanceId === 'string' && body.instanceId.trim() !== '') {
 						patch.instanceId = body.instanceId.trim();
 					}
+					let savedKey = '';
 					if (typeof body.userKey === 'string' && body.userKey.trim() !== '') {
-						patch.userKey = body.userKey.trim();
+						savedKey = body.userKey.trim();
+						// The patch keeps `userKey: ''` from now on: the value lives in the
+						// credentials store so the profile file never carries the secret.
+						patch.userKey = '';
 					}
 					// An empty string clears the default expert, so the composer starts at 「请选择专家」.
 					if (typeof body.defaultAgentId === 'string') patch.defaultAgentId = body.defaultAgentId.trim();
 					if (typeof body.injectMemory === 'boolean') patch.injectMemory = body.injectMemory;
 					if (typeof body.writeMemory === 'boolean') patch.writeMemory = body.writeMemory;
+					if (typeof body.writeAssistant === 'boolean') patch.writeAssistant = body.writeAssistant;
 					if (Number.isFinite(body.topK)) patch.topK = Math.max(1, Math.min(10, body.topK));
 					if (typeof body.layers === 'string') patch.layers = parseLayers(body.layers).join(',');
 					if (Number.isFinite(body.timeoutMs)) patch.timeoutMs = Math.max(1000, body.timeoutMs);
@@ -1135,6 +1306,19 @@ export function apply(ctx, config) {
 					if (typeof body.kernelUrl === 'string') patch.kernelUrl = body.kernelUrl.trim().replace(/\/+$/, '');
 					if (typeof body.tools === 'boolean') patch.tools = body.tools;
 					if (typeof body.skillLearning === 'boolean') patch.skillLearning = body.skillLearning;
+					if (savedKey !== '') {
+						const stored = await saveStoredUserKey(savedKey);
+						if (!stored) {
+							// Without a credentials service the config value is the only place left.
+							patch.userKey = savedKey;
+						} else {
+							state.identity = null;
+							state.teams = [];
+							state.teamsAt = 0;
+							state.blocks.clear();
+							state.assets.clear();
+						}
+					}
 					if (Object.keys(patch).length === 0) {
 						reply(response, 400, { error: 'no editable field in request' });
 						return;
@@ -1222,6 +1406,7 @@ export function apply(ctx, config) {
 						if (teamId === '' || agentId === '') {
 							state.selections.delete(sessionId);
 							state.lastInjection.delete(sessionId);
+							saveSelections();
 							reply(response, 200, { selection: null });
 							return;
 						}
@@ -1249,6 +1434,7 @@ export function apply(ctx, config) {
 						};
 						state.selections.set(sessionId, selection);
 						state.lastInjection.delete(sessionId);
+						saveSelections();
 						reply(response, 200, { selection });
 					} catch (error) {
 						reply(response, 400, { error: String(error?.message ?? error) });
@@ -1256,6 +1442,63 @@ export function apply(ctx, config) {
 				},
 			}),
 		'agent-memory: select route',
+	);
+
+	mount(
+		() =>
+			webServer.register({
+				kind: 'exact',
+				path: '/plugins/agent-memory/memory',
+				handler: async (request, response) => {
+					if (!sameSite(request)) {
+						reply(response, 403, { error: 'forbidden' });
+						return;
+					}
+					const url = new URL(request.url ?? '/', 'http://localhost');
+					const sessionId = url.searchParams.get('session') ?? '';
+					const layer = (url.searchParams.get('layer') ?? 'L3').toUpperCase();
+					const query = (url.searchParams.get('query') ?? '').trim();
+					const offset = Math.max(0, Number(url.searchParams.get('offset') ?? '0') || 0);
+					if (!['L0', 'L1', 'L2', 'L3'].includes(layer)) {
+						reply(response, 400, { error: 'layer must be L0/L1/L2/L3' });
+						return;
+					}
+					try {
+						const selection = sessionId === '' ? null : await selectionFor(sessionId);
+						if (selection === null || selection.agentId === '') {
+							reply(response, 200, { selection: null, layer, items: [], counts: null });
+							return;
+						}
+						const block = await blockId(selection.teamId, selection.agentId);
+						// An empty query browses the layer in order; a query ranks it by similarity.
+						const data =
+							query === ''
+								? await chatMemory('layer', { block_id: block, layer, limit: 20, offset })
+								: await chatMemory('search', { block_id: block, layer, query, limit: 20 });
+						const items = Array.isArray(data.items) ? data.items : [];
+						const fixed = await chatMemory('agent-fixed', { agent_id: selection.agentId }).catch(() => null);
+						const fixedItem = Array.isArray(fixed?.items) ? fixed.items[0] : fixed;
+						const counts = fixedItem?.layer_counts ?? null;
+						reply(response, 200, {
+							selection,
+							layer,
+							query,
+							offset,
+							items: items.map((item) => ({
+								id: String(item.id ?? ''),
+								body: typeof item.body === 'string' ? item.body : '',
+								role: String(item.role ?? ''),
+								createdAt: String(item.created_at ?? ''),
+								score: typeof item.score === 'number' ? item.score : null,
+							})),
+							counts,
+						});
+					} catch (error) {
+						reply(response, 502, { error: String(error?.message ?? error) });
+					}
+				},
+			}),
+		'agent-memory: memory route',
 	);
 
 	mount(

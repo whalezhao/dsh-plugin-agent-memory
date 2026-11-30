@@ -45,7 +45,8 @@ Open the plugin's settings page (or the panel's gear button) and set:
 | `userKey` | Hub user key, sent as `X-Tdai-User-Key` (stored as a secret field) |
 | `defaultAgentId` | Agent used before the user picks an expert; empty means "pick one" |
 | `injectMemory` | Recall memories and inject them before each step (default on) |
-| `writeMemory` | Write each turn's user message back to the expert's memory (default off) |
+| `writeMemory` | Write each turn back to the expert's memory (default off) |
+| `writeAssistant` | Include the assistant's reply in that write, matching the official L0 pairing of question + answer (default on) |
 | `topK` | Max memories per recall (1–10, default 4) |
 | `layers` | Memory layers injected each turn (default `L3,L2`, matching the official proxy) |
 | `timeoutMs` | Per-request timeout (default 6000) |
@@ -55,6 +56,16 @@ Open the plugin's settings page (or the panel's gear button) and set:
 | `debug` | Append diagnostics to `~/.dsh/agent-memory-debug.log` (default off, 256 KiB cap) |
 
 With no `hubUrl` or `userKey` the plugin stays idle: the selector is hidden and nothing is sent.
+
+## Where state lives
+
+- The user key is stored in the DSH **credentials** store (`dsh-plugin-agent-memory/user-key`), not
+  in the profile's `cordis.patch.yml`; the config field is only a fallback for headless setups.
+  Saving a key from the panel migrates it there and blanks the config copy.
+- The chosen expert per session is persisted in `~/.dsh/agent-memory-selections.json` (mode `0600`),
+  so a plugin reload or an app restart keeps the expert instead of dropping back to 「请选择专家」.
+- The panel shows the last recall / write-back / skill-learning outcome for the session, and a
+  **记忆** tab browses the expert's L3 → L0 layers read-only.
 
 ## Skill learning
 
@@ -72,7 +83,9 @@ expert selected (the expert supplies the team and agent the skill belongs to).
 - The Hub URL and user key are only used by the Host half; the browser talks to same-origin
   plugin routes and never sees the key.
 - With `injectMemory`, the last user message of a turn is sent to the Hub as a recall query.
-- With `writeMemory`, each turn's user message is also sent to the Hub to be stored.
+- With `writeMemory`, each turn is also sent to the Hub to be stored (plus the assistant reply unless
+  `writeAssistant` is off).
+- With `skillLearning`, each finished turn is sent to the kernel as described above.
 - Nothing is sent to any third party.
 
 ## Limits
