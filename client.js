@@ -142,7 +142,7 @@ window.__ModuleLoader__.load({
 			const [configured, setConfigured] = React.useState(true);
 			const [health, setHealth] = React.useState({ state: 'idle', text: '连接未检测' });
 			const [form, setForm] = React.useState({ hubUrl: '', instanceId: '', kernelUrl: '', userKey: '' });
-			const [flags, setFlags] = React.useState({ injectMemory: true, writeMemory: false });
+			const [flags, setFlags] = React.useState({ injectMemory: true, writeMemory: false, skillLearning: false });
 			const [refreshMs, setRefreshMs] = React.useState(10000);
 			const [saving, setSaving] = React.useState(false);
 
@@ -169,6 +169,7 @@ window.__ModuleLoader__.load({
 							setFlags({
 								injectMemory: current.injectMemory !== false,
 								writeMemory: current.writeMemory === true,
+								skillLearning: current.skillLearning === true,
 							});
 						}
 					})
@@ -209,6 +210,7 @@ window.__ModuleLoader__.load({
 						kernelUrl: form.kernelUrl,
 						userKey: form.userKey,
 						injectMemory: flags.injectMemory,
+						skillLearning: flags.skillLearning,
 						refreshMs,
 						writeMemory: flags.writeMemory,
 					}),
@@ -454,6 +456,24 @@ window.__ModuleLoader__.load({
 						onChange: (event) => setFlags({ ...flags, writeMemory: event.target.checked }),
 					}),
 					h('span', { style: { fontSize: '12px' } }, '对话结束后写回记忆库'),
+				),
+				h(
+					'label',
+					{
+						style: { ...fieldStyle, display: 'flex', alignItems: 'flex-start', gap: '6px' },
+						title: '每轮结束后把该轮对话（含工具调用与结果）写入内核，agent-memory 归档后抽取技能；内核按阈值归档，短回合不会立刻产出技能',
+					},
+					h('input', {
+						type: 'checkbox',
+						style: { marginTop: '3px' },
+						checked: flags.skillLearning,
+						onChange: (event) => setFlags({ ...flags, skillLearning: event.target.checked }),
+					}),
+					h(
+						'span',
+						{ style: { fontSize: '12px' } },
+						'把对话写回内核，用于技能自学习',
+					),
 				),
 				h(
 					'label',
