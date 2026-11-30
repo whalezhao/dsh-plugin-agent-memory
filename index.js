@@ -684,8 +684,17 @@ export function apply(ctx, config) {
 		}
 		const textOutput = { schema: { type: 'string' }, render: (_args, text) => [{ type: 'text', text }] };
 		const disposers = [];
-		disposers.push(
-			tools.register({
+		// A duplicate name (a stale fiber still holding it) must not abort activation: the
+		// rest of `apply` — the browser routes included — would be skipped.
+		const register = (definition) => {
+			try {
+				disposers.push(tools.register(definition));
+			} catch (error) {
+				ctx.logger?.warn?.(`[agent-memory] tool ${definition.name} not registered: ${error?.message ?? error}`);
+				debug({ at: 'tool-error', name: definition.name, message: String(error?.message ?? error) });
+			}
+		};
+		register({
 				name: 'am_knowledge_resources',
 				description:
 					'列出当前团队 agent-memory 的知识资源：code-graph（仓库的预建代码索引：符号/调用图/结构）与 wiki（工程设计文档）。code-graph 的 repo 与你当前工作区一致时才值得查；wiki 与工作区无关，按 about 判断相关性。拿到 id 后用 am_knowledge_call 读取。',
@@ -704,10 +713,8 @@ export function apply(ctx, config) {
 					const items = await knowledgeResourcesAll();
 					return knowledgeListText(scope, items, args ?? {});
 				},
-			}),
-		);
-		disposers.push(
-			tools.register({
+		});
+		register({
 				name: 'am_knowledge_call',
 				description:
 					'调用 agent-memory 知识资源上的工具。省略 tool 时返回该资源可用的工具清单（含参数）；给出 tool 时执行它。code-graph 适合跨文件结构、调用链、影响面、定位实现等问题（explore/search/callers/callees/impact/node/files）；wiki 适合设计意图、背景、团队约定等问题（search/read_page/list_pages）。索引是分支快照，需要某段代码此刻的精确内容时请读工作区源码。',
@@ -747,10 +754,8 @@ export function apply(ctx, config) {
 					if (typeof data.text === 'string') return clip(data.text);
 					return clip(JSON.stringify(data, null, 2));
 				},
-			}),
-		);
-		disposers.push(
-			tools.register({
+		});
+		register({
 				name: 'am_memory_search',
 				description:
 					'按需检索当前专家的分层记忆。默认查 L1（原子记忆）与 L0（原始对话）；需要稳定结论时也可传 L2/L3。每轮预注入会使用的层由配置 layers 决定（默认 L3,L2），这里用于补充更细的细节。',
@@ -781,10 +786,8 @@ export function apply(ctx, config) {
 					}
 					return hits.map((hit, index) => `${index + 1}. (${hit.layer}) ${hit.body}`).join('\n');
 				},
-			}),
-		);
-		disposers.push(
-			tools.register({
+		});
+		register({
 				name: 'am_skill_search',
 				description:
 					'在团队的 agent-memory 技能库（skill）里检索可复用技能，返回 skill_id、名称与描述。命中后用 am_skill_read 读取正文并按其步骤执行。',
@@ -813,10 +816,8 @@ export function apply(ctx, config) {
 						)
 						.join('\n');
 				},
-			}),
-		);
-		disposers.push(
-			tools.register({
+		});
+		register({
 				name: 'am_skill_read',
 				description:
 					'读取 agent-memory 技能库里某个 skill 的完整正文（Markdown，含 frontmatter 说明与执行步骤）。参数可传 skill_id（skl-...）或技能名。',
@@ -845,8 +846,7 @@ export function apply(ctx, config) {
 					if (content === '') return `技能 ${data.name ?? skillId} 没有正文内容。`;
 					return clip(`# 技能 ${data.name ?? skillId}（id=${skillId} v${data.version ?? '?'}）\n\n${content}`);
 				},
-			}),
-		);
+		});
 		return () => {
 			for (const dispose of disposers) {
 				try {
@@ -863,6 +863,21 @@ export function apply(ctx, config) {
 		ctx.logger?.warn?.('[agent-memory] webServer service unavailable; the composer selector stays hidden');
 		return;
 	}
+
+	/**
+	 * Route registration is best effort per route: one refused path (a duplicate left behind
+	 * by a stale fiber, a carrier that rejects it) must not cost the browser every route.
+	 */
+	const mount = (registerRoute, label) =>
+		ctx.effect(() => {
+			try {
+				return registerRoute();
+			} catch (error) {
+				ctx.logger?.warn?.(`[agent-memory] ${label} not mounted: ${error?.message ?? error}`);
+				debug({ at: 'route-error', label, message: String(error?.message ?? error) });
+				return () => {};
+			}
+		}, label);
 
 	const origin = (() => {
 		try {
@@ -930,7 +945,7 @@ export function apply(ctx, config) {
 		return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 	}
 
-	ctx.effect(
+	mount(
 		() =>
 			webServer.register({
 				kind: 'exact',
@@ -983,7 +998,7 @@ export function apply(ctx, config) {
 	);
 
 	/** Connectivity probe used by the selector's settings panel and by the detail page. */
-	ctx.effect(
+	mount(
 		() =>
 			webServer.register({
 				kind: 'exact',
@@ -1075,7 +1090,7 @@ export function apply(ctx, config) {
 	 * Saves the connection settings from the UI. The `configEditor` service owns the profile
 	 * patch file; editing an ordinary field restarts this plugin so `apply` rebuilds state.
 	 */
-	ctx.effect(
+	mount(
 		() =>
 			webServer.register({
 				kind: 'exact',
@@ -1145,7 +1160,7 @@ export function apply(ctx, config) {
 		'agent-memory: config route',
 	);
 
-	ctx.effect(
+	mount(
 		() =>
 			webServer.register({
 				kind: 'exact',
@@ -1181,7 +1196,7 @@ export function apply(ctx, config) {
 		'agent-memory: agents route',
 	);
 
-	ctx.effect(
+	mount(
 		() =>
 			webServer.register({
 				kind: 'exact',
@@ -1243,7 +1258,7 @@ export function apply(ctx, config) {
 		'agent-memory: select route',
 	);
 
-	ctx.effect(
+	mount(
 		() =>
 			webServer.register({
 				kind: 'exact',

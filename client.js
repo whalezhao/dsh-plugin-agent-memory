@@ -121,6 +121,9 @@ window.__ModuleLoader__.load({
 				...init,
 			});
 			const payload = await response.json().catch(() => null);
+			if (response.status === 404) {
+				throw new Error('插件路由未就绪（404）：重新加载插件或刷新页面后重试');
+			}
 			if (!response.ok) throw new Error(payload?.error ?? `HTTP ${response.status}`);
 			return payload;
 		}
