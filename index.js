@@ -346,6 +346,20 @@ export function apply(ctx, config) {
 		return payload.data ?? {};
 	}
 
+	async function knowledgeResourcesAll() {
+		const known = await teams();
+		const merged = [];
+		for (const team of known) {
+			try {
+				const items = await knowledgeResources(team.team_id);
+				for (const item of items) merged.push(item);
+			} catch {
+				/* one unreachable team must not hide the rest */
+			}
+		}
+		return merged;
+	}
+
 	async function knowledgeResources(teamId) {
 		const key = `knowledge:${teamId}`;
 		const cached = state.assets.get(key);
@@ -384,7 +398,8 @@ export function apply(ctx, config) {
 		const known = await teams();
 		const first = known[0];
 		if (first === undefined) throw new Error('当前 userkey 下没有可见团队');
-		return { teamId: first.team_id, teamName: first.name, agentId: settings.defaultAgentId, agentName: '' };
+		// No expert picked yet: team-level assets still work, memory does not (it needs an agent).
+		return { teamId: first.team_id, teamName: first.name, agentId: '', agentName: '', unscoped: true };
 	}
 
 	const TOOL_TEXT_LIMIT = 12000;
@@ -561,7 +576,7 @@ export function apply(ctx, config) {
 				isConcurrencySafe: () => true,
 				async execute(args, exec) {
 					const scope = await toolScope(exec);
-					const items = await knowledgeResources(scope.teamId);
+					const items = await knowledgeResourcesAll();
 					return knowledgeListText(scope, items, args ?? {});
 				},
 			}),
@@ -587,7 +602,7 @@ export function apply(ctx, config) {
 					const scope = await toolScope(exec);
 					const knowledgeId = String(args.knowledge_id ?? '').trim();
 					if (knowledgeId === '') throw new Error('knowledge_id 不能为空');
-					const items = await knowledgeResources(scope.teamId);
+					const items = await knowledgeResourcesAll();
 					const resource = items.find((item) => item.knowledge_id === knowledgeId);
 					if (resource === undefined) {
 						throw new Error(`未知的 knowledge_id：${knowledgeId}（先用 am_knowledge_resources 查看）`);
