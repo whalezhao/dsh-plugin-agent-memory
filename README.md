@@ -1,0 +1,68 @@
+# dsh-plugin-agent-memory
+
+DeepSeek Harness (DSH) plugin that connects a self-hosted **Tencent agent-memory** Hub (the
+`Memory Hub` RPC service on port `8125`) into the conversation.
+
+It adds an **expert selector** to the left of the composer. An *expert* is one agent of one team
+in the Hub; that agent's long-term memories are recalled for each user message and appended to the
+step as an `<agent-memory>` block, so the model sees them without any tool call.
+
+## Requirements
+
+- DSH `>=0.2.2-rc.5` (the plugin declares `dsh.bundle` and a Web client half).
+- A reachable agent-memory Hub: the RPC endpoint `POST {hubUrl}/api/v1/...` that accepts
+  `X-Tdai-Service-Id` (instance id) and `X-Tdai-User-Key` (user key) headers.
+
+## Install
+
+```bash
+dsh plugin --profile <profile> add dsh-plugin-agent-memory
+```
+
+Or, in a running DSH session, install the bundle with the plugin manager.
+
+## Configure
+
+Open the plugin's settings page (or the panel's gear button) and set:
+
+| Field | Meaning |
+| --- | --- |
+| `hubUrl` | Memory Hub base URL, e.g. `http://10.0.0.10:8125` |
+| `instanceId` | Hub instance id, sent as `X-Tdai-Service-Id` |
+| `userKey` | Hub user key, sent as `X-Tdai-User-Key` (stored as a secret field) |
+| `defaultAgentId` | Agent used before the user picks an expert; empty means "pick one" |
+| `injectMemory` | Recall memories and inject them before each step (default on) |
+| `writeMemory` | Write each turn's user message back to the expert's memory (default off) |
+| `topK` | Max memories per recall (1–10, default 4) |
+| `timeoutMs` | Per-request timeout (default 6000) |
+| `debug` | Append diagnostics to `~/.dsh/agent-memory-debug.log` (default off, 256 KiB cap) |
+
+With no `hubUrl` or `userKey` the plugin stays idle: the selector is hidden and nothing is sent.
+
+## What data leaves the machine
+
+- The Hub URL and user key are only used by the Host half; the browser talks to same-origin
+  plugin routes and never sees the key.
+- With `injectMemory`, the last user message of a turn is sent to the Hub as a recall query.
+- With `writeMemory`, each turn's user message is also sent to the Hub to be stored.
+- Nothing is sent to any third party.
+
+## Limits
+
+- Only agents owned by the configured user key can be selected; selecting someone else's agent is
+  rejected (`403 NOT_YOUR_AGENT`) because the Hub refuses cross-owner reads and writes.
+- The Hub's public RPC surface has no per-message delete endpoint, so memories are curated in the
+  Hub's own memory UI, not from DSH.
+- Recalled memories are injected as a user-role message; a turn whose message has no relevant hit
+  injects nothing.
+
+## 中文说明
+
+在输入框左侧点「选择专家」 → 右上角「设置」里填 Hub 地址、实例 ID 与 userkey → 保存后点
+「检测连接」确认连通 → 回到列表选团队与 agent。选中后，该 agent 的长期记忆会在每轮对话前被
+召回并注入上下文；打开写回后，每轮用户消息也会写入记忆库。插件默认保持空闲，直到你填好地址与
+userkey。只允许选择自己 userkey 名下拥有的 agent。
+
+## License
+
+MIT — see [LICENSE](./LICENSE).

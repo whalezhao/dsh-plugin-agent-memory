@@ -1,0 +1,3 @@
+- insert:
+    - id: agent-memory
+      name: dsh-plugin-agent-memory

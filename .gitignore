@@ -1,0 +1,4 @@
+node_modules/
+*.tgz
+.plugin-market/
+package-lock.json

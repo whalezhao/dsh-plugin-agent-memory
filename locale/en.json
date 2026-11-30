@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Agent memory experts",
+    "description": "Connects the private Tencent agent-memory Hub. Click \"选择专家\" left of the composer, open \"设置\" to enter the Hub URL, instance id and userkey, then press \"检测连接\" and pick a team and agent as the expert. That expert's stored memories are recalled into each turn; with write-back enabled, each turn's user message is also sent to the Hub.",
+    "detail": "docs/DETAIL.md"
+  }
+}
