@@ -44,6 +44,11 @@ export const Config = z.object({
 		.step(1000)
 		.default(DEFAULT_REFRESH_MS)
 		.description('团队/agent 列表缓存与选择器自动刷新的间隔（毫秒，默认 10 秒）'),
+	kernelUrl: z
+		.string()
+		.default('')
+		.description('内核 API 地址（知识库 / code-graph / 技能），例如 http://memhub.example.com:8420；留空则按 Hub 主机名 + 8420 推断'),
+	tools: z.boolean().default(true).description('向模型提供知识库 / code-graph / 技能三类只读工具'),
 	debug: z.boolean().default(false).description('把召回/写回诊断写入 ~/.dsh/agent-memory-debug.log'),
 });
 
@@ -99,9 +104,14 @@ function normalizeConfig(config) {
 		topK: Number.isFinite(value.topK) ? Math.max(1, Math.min(10, value.topK)) : 4,
 		timeoutMs: Number.isFinite(value.timeoutMs) ? Math.max(1000, value.timeoutMs) : 6000,
 		refreshMs: Number.isFinite(value.refreshMs) ? Math.max(3000, Math.min(600000, value.refreshMs)) : DEFAULT_REFRESH_MS,
+		kernelUrl: typeof value.kernelUrl === 'string' ? value.kernelUrl.trim().replace(/\/+$/, '') : '',
+		tools: value.tools !== false,
 		debug: value.debug === true,
 	};
 }
+
+/** `ctx.tools` is a hard dependency: property access without this declaration throws at activation. */
+export const inject = ['tools'];
 
 export function apply(ctx, config) {
 	const settings = normalizeConfig(config);
@@ -123,6 +133,7 @@ export function apply(ctx, config) {
 		identity: null,
 		selections: new Map(),
 		blocks: new Map(),
+		assets: new Map(),
 		lastInjection: new Map(),
 		lastUser: new Map(),
 	};
@@ -272,6 +283,148 @@ export function apply(ctx, config) {
 		return lines.join('\n');
 	}
 
+	/** Kernel base: explicit config wins, otherwise the Hub host on the kernel port (8420). */
+	function kernelBase() {
+		if (settings.kernelUrl !== '') return settings.kernelUrl;
+		try {
+			const hub = new URL(settings.hubUrl);
+			return `${hub.protocol}//${hub.hostname}:8420`;
+		} catch {
+			return '';
+		}
+	}
+
+	async function kernel(path, body) {
+		const base = kernelBase();
+		if (base === '') throw new Error('内核地址未配置：请在插件设置里填 kernelUrl');
+		if (settings.userKey === '') throw new Error('Memory Hub userkey 未配置：请在插件设置里填 userKey');
+		const response = await fetch(`${base}${path}`, {
+			method: 'POST',
+			headers: { ...headers, Authorization: `Bearer ${settings.userKey}` },
+			body: JSON.stringify(body ?? {}),
+			signal: AbortSignal.timeout(settings.timeoutMs * 2),
+		});
+		const payload = await response.json().catch(() => null);
+		if (payload === null || typeof payload !== 'object') throw new Error(`kernel ${path}: unreadable response`);
+		if (payload.code !== 0) throw new Error(`kernel ${path}: ${payload.message ?? `code ${payload.code}`}`);
+		return payload.data ?? {};
+	}
+
+	/** The knowledge service routes tenants by `x-tdai-service-id` only; the user key stays here. */
+	async function knowledgeService(serviceUrl, path, body) {
+		const response = await fetch(`${String(serviceUrl).replace(/\/+$/, '')}${path}`, {
+			method: 'POST',
+			headers: { 'x-tdai-service-id': settings.instanceId, 'Content-Type': 'application/json' },
+			body: JSON.stringify(body ?? {}),
+			signal: AbortSignal.timeout(settings.timeoutMs * 3),
+		});
+		const payload = await response.json().catch(() => null);
+		if (payload === null || typeof payload !== 'object') throw new Error(`knowledge ${path}: unreadable response`);
+		if (payload.code !== undefined && payload.code !== 0) {
+			throw new Error(`knowledge ${path}: ${payload.message ?? `code ${payload.code}`}`);
+		}
+		return payload.data ?? {};
+	}
+
+	async function knowledgeResources(teamId) {
+		const key = `knowledge:${teamId}`;
+		const cached = state.assets.get(key);
+		if (cached !== undefined && Date.now() - cached.at < settings.refreshMs * 6) return cached.items;
+		const data = await kernel('/v3/knowledge/list', { team_id: teamId, pagination: { limit: 200 } });
+		const items = (Array.isArray(data.items) ? data.items : []).filter(
+			(item) =>
+				item &&
+				typeof item.knowledge_id === 'string' &&
+				typeof item.service_url === 'string' &&
+				item.service_url !== '',
+		);
+		state.assets.set(key, { at: Date.now(), items });
+		return items;
+	}
+
+	async function skillSearch(teamId, query, topK) {
+		const data = await kernel('/v3/skill/search', {
+			team_id: teamId,
+			query,
+			top_k: Math.max(1, Math.min(50, topK)),
+			mode: 'hybrid',
+		});
+		return Array.isArray(data.items) ? data.items : [];
+	}
+
+	async function skillGet(teamId, skillId) {
+		return kernel('/v3/skill/get', { team_id: teamId, skill_id: skillId, include_content: true });
+	}
+
+	/** Tools run under the session's selected expert; without one they fall back to the first team. */
+	async function toolScope(exec) {
+		const sessionId = String(exec?.agent?.id ?? '');
+		const selection = sessionId === '' ? null : await selectionFor(sessionId);
+		if (selection !== null) return selection;
+		const known = await teams();
+		const first = known[0];
+		if (first === undefined) throw new Error('当前 userkey 下没有可见团队');
+		return { teamId: first.team_id, teamName: first.name, agentId: settings.defaultAgentId, agentName: '' };
+	}
+
+	const TOOL_TEXT_LIMIT = 12000;
+
+	function clip(text) {
+		return text.length > TOOL_TEXT_LIMIT
+			? `${text.slice(0, TOOL_TEXT_LIMIT)}\n…（已截断，原文 ${text.length} 字符）`
+			: text;
+	}
+
+	function knowledgeListText(selection, items, options = {}) {
+		const kind = options.kind === 'wiki' || options.kind === 'code-graph' ? options.kind : '';
+		const needle = String(options.filter ?? '').trim().toLowerCase();
+		let picked = items;
+		if (kind === 'wiki') picked = picked.filter((item) => item.type !== 'code-graph');
+		if (kind === 'code-graph') picked = picked.filter((item) => item.type === 'code-graph');
+		if (needle !== '') {
+			picked = picked.filter((item) => `${item.name} ${item.repo_url ?? ''}`.toLowerCase().includes(needle));
+		}
+		if (picked.length === 0) {
+			return `团队「${selection.teamName}」没有匹配的知识资源（kind=${kind || '全部'} filter=${needle || '无'}）。`;
+		}
+		const wikis = picked.filter((item) => item.type !== 'code-graph');
+		const graphs = picked.filter((item) => item.type === 'code-graph');
+		const lines = [`团队「${selection.teamName}」的知识资源（用 am_knowledge_call 读取）：`];
+		if (wikis.length > 0) {
+			lines.push('wiki:');
+			for (const item of wikis) {
+				const about =
+					typeof item.summary === 'string' && item.summary !== ''
+						? ` — ${item.summary.replace(/\s+/g, ' ').slice(0, 160)}`
+						: '';
+				lines.push(`- ${item.knowledge_id} ${item.name}${about}`);
+			}
+		}
+		if (graphs.length > 0) {
+			// The team can hold dozens of repositories; show a slice and let the model filter.
+			const shown = needle === '' ? graphs.slice(0, 20) : graphs;
+			lines.push(`code-graph（${graphs.length} 个仓库；repo 与当前工作区一致时才值得查）:`);
+			for (const item of shown) {
+				lines.push(`- ${item.knowledge_id} ${item.name} (${item.branch ?? 'main'}) ${item.repo_url ?? ''}`.trim());
+			}
+			if (shown.length < graphs.length) {
+				lines.push(`…另有 ${graphs.length - shown.length} 个仓库未列出，传 filter 按仓库名过滤。`);
+			}
+		}
+		return lines.join('\n');
+	}
+
+	function toolsListText(resource, data) {
+		const tools = Array.isArray(data.tools) ? data.tools : [];
+		if (tools.length === 0) return `资源「${resource.name}」（${resource.type}）没有可用工具。`;
+		const lines = [`资源「${resource.name}」（${resource.type}）的可用工具：`];
+		for (const tool of tools) {
+			lines.push(`- ${tool.name}: ${String(tool.description ?? '').replace(/\s+/g, ' ').slice(0, 200)}`);
+			if (tool.params !== undefined) lines.push(`  params: ${JSON.stringify(tool.params)}`);
+		}
+		return lines.join('\n');
+	}
+
 	ctx.effect(() => {
 		const listener = async function (payload, next) {
 			debug({ at: 'pre-step-enter', agent: String(payload?.agent?.id ?? '') });
@@ -356,6 +509,160 @@ export function apply(ctx, config) {
 		const off = ctx.on('agent/turn-stopping', onTurnStopping, { global: true });
 		return () => off();
 	}, 'agent-memory: memory write-back');
+
+	/**
+	 * Read-only asset tools. Knowledge (wiki / code-graph) goes through the knowledge
+	 * service's own `tools/list` + `tools/call` protocol, so new server-side tools appear
+	 * without a plugin release; skills go through the kernel skill API.
+	 */
+	ctx.effect(() => {
+		if (settings.tools !== true || !configured) return () => {};
+		const tools = ctx.tools;
+		if (tools === undefined || typeof tools.register !== 'function') {
+			ctx.logger?.warn?.('[agent-memory] tools service unavailable; asset tools not registered');
+			return () => {};
+		}
+		const textOutput = { schema: { type: 'string' }, render: (_args, text) => [{ type: 'text', text }] };
+		const disposers = [];
+		disposers.push(
+			tools.register({
+				name: 'am_knowledge_resources',
+				description:
+					'列出当前团队 agent-memory 的知识资源：code-graph（仓库的预建代码索引：符号/调用图/结构）与 wiki（工程设计文档）。code-graph 的 repo 与你当前工作区一致时才值得查；wiki 与工作区无关，按 about 判断相关性。拿到 id 后用 am_knowledge_call 读取。',
+				parameters: {
+					type: 'object',
+					properties: {
+						kind: { type: 'string', enum: ['wiki', 'code-graph'], description: '只看某一类资源；省略则两类都列。' },
+						filter: { type: 'string', description: '按资源名或仓库地址做子串过滤，例如 minmetals-ui。' },
+					},
+					additionalProperties: false,
+				},
+				output: textOutput,
+				isConcurrencySafe: () => true,
+				async execute(args, exec) {
+					const scope = await toolScope(exec);
+					const items = await knowledgeResources(scope.teamId);
+					return knowledgeListText(scope, items, args ?? {});
+				},
+			}),
+		);
+		disposers.push(
+			tools.register({
+				name: 'am_knowledge_call',
+				description:
+					'调用 agent-memory 知识资源上的工具。省略 tool 时返回该资源可用的工具清单（含参数）；给出 tool 时执行它。code-graph 适合跨文件结构、调用链、影响面、定位实现等问题（explore/search/callers/callees/impact/node/files）；wiki 适合设计意图、背景、团队约定等问题（search/read_page/list_pages）。索引是分支快照，需要某段代码此刻的精确内容时请读工作区源码。',
+				parameters: {
+					type: 'object',
+					properties: {
+						knowledge_id: { type: 'string', description: '资源 id，来自 am_knowledge_resources（如 cg-xxx / wiki-xxx）。' },
+						tool: { type: 'string', description: '工具名，必须与工具清单里的 name 完全一致；省略则只返回清单。' },
+						params: { type: 'object', description: '工具参数对象，无参传 {}。' },
+					},
+					required: ['knowledge_id'],
+					additionalProperties: false,
+				},
+				output: textOutput,
+				isConcurrencySafe: () => true,
+				async execute(args, exec) {
+					const scope = await toolScope(exec);
+					const knowledgeId = String(args.knowledge_id ?? '').trim();
+					if (knowledgeId === '') throw new Error('knowledge_id 不能为空');
+					const items = await knowledgeResources(scope.teamId);
+					const resource = items.find((item) => item.knowledge_id === knowledgeId);
+					if (resource === undefined) {
+						throw new Error(`未知的 knowledge_id：${knowledgeId}（先用 am_knowledge_resources 查看）`);
+					}
+					const serviceUrl = String(resource.service_url ?? '');
+					if (serviceUrl === '') throw new Error('该资源没有 service_url，无法调用');
+					const tool = typeof args.tool === 'string' ? args.tool.trim() : '';
+					if (tool === '') {
+						const data = await knowledgeService(serviceUrl, '/tools/list', { knowledge_id: knowledgeId });
+						return clip(toolsListText(resource, data));
+					}
+					const data = await knowledgeService(serviceUrl, '/tools/call', {
+						knowledge_id: knowledgeId,
+						tool_name: tool,
+						params: args.params ?? {},
+					});
+					if (typeof data.text === 'string') return clip(data.text);
+					return clip(JSON.stringify(data, null, 2));
+				},
+			}),
+		);
+		disposers.push(
+			tools.register({
+				name: 'am_skill_search',
+				description:
+					'在团队的 agent-memory 技能库（skill）里检索可复用技能，返回 skill_id、名称与描述。命中后用 am_skill_read 读取正文并按其步骤执行。',
+				parameters: {
+					type: 'object',
+					properties: {
+						query: { type: 'string', description: '检索关键词，例如 code review、单元测试、发布流程。' },
+						top_k: { type: 'number', description: '返回条数，1-20，默认 5。' },
+					},
+					required: ['query'],
+					additionalProperties: false,
+				},
+				output: textOutput,
+				isConcurrencySafe: () => true,
+				async execute(args, exec) {
+					const query = String(args.query ?? '').trim();
+					if (query === '') throw new Error('query 不能为空');
+					const topK = Number.isFinite(args.top_k) ? args.top_k : 5;
+					const scope = await toolScope(exec);
+					const hits = await skillSearch(scope.teamId, query, topK);
+					if (hits.length === 0) return `团队「${scope.teamName}」的技能库里没有匹配「${query}」的技能。`;
+					return hits
+						.map(
+							(hit, index) =>
+								`${index + 1}. ${hit.name} (id=${hit.skill_id}, v${hit.version ?? '?'})\n   ${String(hit.description ?? '').replace(/\s+/g, ' ')}`,
+						)
+						.join('\n');
+				},
+			}),
+		);
+		disposers.push(
+			tools.register({
+				name: 'am_skill_read',
+				description:
+					'读取 agent-memory 技能库里某个 skill 的完整正文（Markdown，含 frontmatter 说明与执行步骤）。参数可传 skill_id（skl-...）或技能名。',
+				parameters: {
+					type: 'object',
+					properties: {
+						skill: { type: 'string', description: 'skill_id（skl-...）或技能名，例如 code-review。' },
+					},
+					required: ['skill'],
+					additionalProperties: false,
+				},
+				output: textOutput,
+				isConcurrencySafe: () => true,
+				async execute(args, exec) {
+					let skillId = String(args.skill ?? '').trim();
+					if (skillId === '') throw new Error('skill 不能为空');
+					const scope = await toolScope(exec);
+					if (!skillId.startsWith('skl-')) {
+						const hits = await skillSearch(scope.teamId, skillId, 10);
+						const match = hits.find((hit) => hit.name === skillId) ?? hits[0];
+						if (match === undefined) throw new Error(`团队「${scope.teamName}」的技能库里没有匹配「${skillId}」的技能`);
+						skillId = String(match.skill_id);
+					}
+					const data = await skillGet(scope.teamId, skillId);
+					const content = typeof data.content === 'string' ? data.content : '';
+					if (content === '') return `技能 ${data.name ?? skillId} 没有正文内容。`;
+					return clip(`# 技能 ${data.name ?? skillId}（id=${skillId} v${data.version ?? '?'}）\n\n${content}`);
+				},
+			}),
+		);
+		return () => {
+			for (const dispose of disposers) {
+				try {
+					dispose();
+				} catch {
+					/* unregistering is best effort */
+				}
+			}
+		};
+	}, 'agent-memory: asset tools');
 
 	const webServer = ctx.get('webServer');
 	if (webServer === undefined) {
@@ -466,6 +773,8 @@ export function apply(ctx, config) {
 								writeMemory: settings.writeMemory,
 								topK: settings.topK,
 								refreshMs: settings.refreshMs,
+								kernelUrl: kernelBase(),
+								tools: settings.tools,
 								debug: settings.debug,
 							},
 						});
@@ -567,6 +876,8 @@ export function apply(ctx, config) {
 						patch.refreshMs = Math.max(3000, Math.min(600000, body.refreshMs));
 					}
 					if (typeof body.debug === 'boolean') patch.debug = body.debug;
+					if (typeof body.kernelUrl === 'string') patch.kernelUrl = body.kernelUrl.trim().replace(/\/+$/, '');
+					if (typeof body.tools === 'boolean') patch.tools = body.tools;
 					if (Object.keys(patch).length === 0) {
 						reply(response, 400, { error: 'no editable field in request' });
 						return;
@@ -726,4 +1037,5 @@ export function apply(ctx, config) {
 			}),
 		'agent-memory: preview route',
 	);
+
 }

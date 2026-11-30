@@ -1,8 +1,8 @@
 {
   "name": "dsh-plugin-agent-memory",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "type": "module",
-  "description": "Tencent agent-memory integration: pick a team agent as an expert at the composer and its long-term memories are recalled into each turn.",
+  "description": "Tencent agent-memory integration: pick a team agent as an expert at the composer, recall its memories into each turn, and expose its wiki, code-graph and skill assets as tools.",
   "license": "MIT",
   "keywords": [
     "dsh-plugin",

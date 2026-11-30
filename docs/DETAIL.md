@@ -7,6 +7,7 @@
 1. 在对话框工具行左侧点「选择专家」，展开后点右上角「设置」，直接填 `Hub 地址`、`实例 ID`、`Userkey` 并点「检测连接」；保存后写入本 profile 的 `cordis.patch.yml`（也可以手改该行）。
 2. 「设置」旁边的「返回列表」回到团队 / agent 列表，先选团队，再选 agent；选中的专家记录在当前会话上。
 3. 每轮对话开始时，Host 半侧会用该 agent 的记忆块做检索（L3 / L2 / L1 / L0 依次尝试），把命中的记忆以 `<agent-memory>` 段落追加到该 step 的消息里，模型因此能看到专家的长期记忆。
+4. 同一份团队资产还能按需取用：插件注册了 4 个只读工具 —— `am_knowledge_resources`（列出 wiki / code-graph 资源）、`am_knowledge_call`（先取该资源的工具清单，再执行 explore / search / callers / impact / read_page 等）、`am_skill_search`（检索技能）、`am_skill_read`（读技能正文）。工具默认绑定当前会话选中的专家所在团队。
 
 ## 配置项
 
@@ -20,6 +21,8 @@
 | `writeMemory` | 打开后每轮结束时把该轮用户消息写回专家记忆块（插件默认关闭，本实例安装配置里已开启） |
 | `topK` | 每层最多取回的记忆条数（1–10） |
 | `timeoutMs` | 单次 Hub 请求超时 |
+| `kernelUrl` | 内核 API 地址（知识库 / code-graph / 技能），默认按 Hub 主机名 + `8420` 推断；显式填写更稳妥 |
+| `tools` | 是否注册上述 4 个资产工具（默认开） |
 | `debug` | 是否写诊断日志（默认关） |
 
 Host 半侧导出了 `z.object` 形式的 `Config`（`userKey` 标了 `role('secret')`），因此插件详情页也能看到同名字段的表单；字段保存走框架的 `configEditor`，写入后提示重启插件以重建内存状态。
@@ -31,6 +34,8 @@ Host 半侧导出了 `z.object` 形式的 `Config`（`userKey` 标了 `role('sec
 - 只允许选中自己的 agent（`owner_user_id` 必须等于当前 user key 的用户）；他人 agent 的选择请求返回 403 `NOT_YOUR_AGENT`，因为记忆块读写都会被 Hub 拒绝。
 - 写回时会丢掉运行期注入的噪声文本（子 agent 完成通知、审批策略变更通知、计划任务消息、技能注入），否则这些模板文字会污染记忆。
 - Hub 没有可用的按条删除路由（`chat-memory/clear` 恒返回 `BLOCK_NOT_FOUND`），写错的记忆只能在记忆管理界面清理。
-- 团队与 agent 列表缓存 5 分钟。
+- 团队与 agent 列表有缓存，默认 10 秒（`refreshMs`），选择器按同一间隔自动刷新。
+- 资产工具只读：知识库 / code-graph 走知识服务的 `tools/list` + `tools/call`，技能走内核 `/v3/skill/*`；user key 只在 Host 里加进请求头，不进 prompt、不进浏览器。
+- code-graph 是分支快照，需要某段代码此刻的精确内容时应读工作区源码；插件在工具描述里也这样要求模型。
 - 插件自带 `GET /plugins/agent-memory/health`（回连 Hub 校验 userkey 并汇总团队 / agent 数）与 `POST /plugins/agent-memory/config`（保存设置）；两条路由都只接受回环地址来源的浏览器请求，跨站请求返回 403。
 - 诊断日志写入 `~/.dsh/agent-memory-debug.log`（单个文件上限 256 KB），需 `debug: true` 才开启。
