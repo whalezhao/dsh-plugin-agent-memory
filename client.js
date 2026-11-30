@@ -5,8 +5,10 @@
  * selection back through the same origin-scoped HTTP routes, so the Host can recall that
  * expert's memories on the next turn.
  */
+// The loader keys modules by their package name, so this id must stay equal to package.json's
+// `name`; a mismatch leaves the module registered under an id the boot graph never mounts.
 window.__ModuleLoader__.load({
-	id: '@local/agent-memory',
+	id: 'dsh-plugin-agent-memory',
 	factory(require) {
 		const React = require('react');
 		const h = React.createElement;
