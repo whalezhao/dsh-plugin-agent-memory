@@ -1,8 +1,8 @@
 {
   "name": "dsh-plugin-agent-memory",
-  "version": "0.1.9",
+  "version": "0.2.0",
   "type": "module",
-  "description": "Tencent agent-memory integration: pick a team agent as an expert at the composer, recall its memories into each turn, and expose its wiki, code-graph and skill assets as tools.",
+  "description": "Tencent agent-memory integration for DeepSeek Harness: pick a team agent as an expert, recall its memories each turn, use its wiki / code-graph / skill assets as tools, and feed finished turns back for skill learning.",
   "license": "MIT",
   "keywords": [
     "dsh-plugin",

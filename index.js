@@ -53,6 +53,10 @@ export const Config = z.object({
 		.default('')
 		.description('内核 API 地址（知识库 / code-graph / 技能），例如 http://memhub.example.com:8420；留空则按 Hub 主机名 + 8420 推断'),
 	tools: z.boolean().default(true).description('向模型提供知识库 / code-graph / 技能三类只读工具'),
+	skillLearning: z
+		.boolean()
+		.default(false)
+		.description('每轮结束后把该轮对话写入内核（/v3/skill/conversation/add），让 agent-memory 归档会话并抽取技能'),
 	debug: z.boolean().default(false).description('把召回/写回诊断写入 ~/.dsh/agent-memory-debug.log'),
 });
 
@@ -80,6 +84,7 @@ function lastUserText(messages) {
 }
 
 const WRITE_NOISE = [
+	/^Time sampled while preparing turn /,
 	/^Background subagent /,
 	/^The user changed the approval policy/,
 	/^\[Scheduled message\]/,
@@ -124,6 +129,7 @@ function normalizeConfig(config) {
 		refreshMs: Number.isFinite(value.refreshMs) ? Math.max(3000, Math.min(600000, value.refreshMs)) : DEFAULT_REFRESH_MS,
 		kernelUrl: typeof value.kernelUrl === 'string' ? value.kernelUrl.trim().replace(/\/+$/, '') : '',
 		tools: value.tools !== false,
+		skillLearning: value.skillLearning === true,
 		debug: value.debug === true,
 	};
 }
@@ -152,6 +158,9 @@ export function apply(ctx, config) {
 		selections: new Map(),
 		blocks: new Map(),
 		assets: new Map(),
+		assistantText: new Map(),
+		turnTools: new Map(),
+		learnChains: new Map(),
 		lastInjection: new Map(),
 		lastUser: new Map(),
 	};
@@ -510,17 +519,64 @@ export function apply(ctx, config) {
 		return () => off();
 	}, 'agent-memory: recall injection');
 
+	/** Collect the assistant's text for the current turn; `agent/turn-stopping` carries no messages. */
 	ctx.effect(() => {
-		const onTurnStopping = async function (payload) {
-			if (settings.writeMemory !== true) return;
+		const onStream = function (payload) {
+			const frame = payload?.frame;
+			if (frame === undefined || frame.type !== 'chunk') return;
+			const chunk = frame.chunk;
+			if (chunk === undefined || chunk.type !== 'text-delta' || typeof chunk.text !== 'string') return;
 			const sessionId = String(payload?.agent?.id ?? '');
 			if (sessionId === '') return;
-			const text = writeBackText(state.lastUser.get(sessionId) ?? '');
-			state.lastUser.delete(sessionId);
-			if (text.length < 20) {
-				debug({ at: 'write-skip', sessionId, reason: 'too-short', chars: text.length });
-				return;
+			const current = state.assistantText.get(sessionId) ?? '';
+			// One turn is bounded; a runaway stream must not grow without limit.
+			if (current.length > 20000) return;
+			state.assistantText.set(sessionId, current + chunk.text);
+		};
+		const off = ctx.on('agent/assistant-stream', onStream, { global: true });
+		return () => off();
+	}, 'agent-memory: assistant text capture');
+
+	// The kernel archives a conversation into skill extraction by counting tool calls and bytes,
+	// so a turn that never reports its tool calls may never produce a skill.
+	ctx.effect(() => {
+		const TOOL_ENTRY_LIMIT = 30;
+		const TOOL_CONTENT_LIMIT = 2000;
+		const onSessionEvent = function (session, event) {
+			const type = typeof event?.type === 'string' ? event.type : '';
+			if (type !== 'tool/call' && type !== 'tool/result') return;
+			const sessionId = String(session?.id ?? '');
+			if (sessionId === '') return;
+			const data = event.data ?? {};
+			const bucket = state.turnTools.get(sessionId) ?? [];
+			if (bucket.length >= TOOL_ENTRY_LIMIT) return;
+			// `SessionEvent` wraps its payload in `data`, and the kernel rejects an empty
+			// tool_call_id, so a call without one gets a positional placeholder.
+			const fallbackId = `tool-${bucket.length + 1}`;
+			if (type === 'tool/call') {
+				const name = typeof data.name === 'string' ? data.name : 'tool';
+				bucket.push({
+					role: 'tool_call',
+					tool_name: name,
+					tool_call_id: String(data.callId ?? '') || fallbackId,
+					content: `${name}(${String(data.arguments ?? '').slice(0, TOOL_CONTENT_LIMIT)})`,
+				});
+			} else {
+				const message = data.message ?? {};
+				bucket.push({
+					role: 'tool_result',
+					tool_call_id: String(message.toolCallId ?? '') || fallbackId,
+					content: textOf(message.content).trim().slice(0, TOOL_CONTENT_LIMIT),
+				});
 			}
+			state.turnTools.set(sessionId, bucket);
+		};
+		const off = ctx.on('session/event', onSessionEvent, { global: true });
+		return () => off();
+	}, 'agent-memory: tool call capture');
+
+	ctx.effect(() => {
+		async function writeMemory(sessionId, text) {
 			try {
 				const selection = await selectionFor(sessionId);
 				if (selection === null) return;
@@ -540,6 +596,75 @@ export function apply(ctx, config) {
 			} catch (error) {
 				debug({ at: 'write-error', sessionId, message: String(error?.message ?? error) });
 			}
+		}
+
+		/**
+		 * The skill extractor reads finished conversations from the kernel; without this call a DSH
+		 * conversation never becomes a skill. The kernel requires one session's adds to be ordered.
+		 */
+		async function learnSkills(sessionId, userText, assistantText, toolEntries) {
+			try {
+				const selection = await selectionFor(sessionId);
+				if (selection === null || selection.agentId === '') return;
+				const messages = [];
+				if (userText !== '') messages.push({ role: 'user', content: userText.slice(0, 12000) });
+				for (const entry of toolEntries) messages.push(entry);
+				if (assistantText !== '') messages.push({ role: 'assistant', content: assistantText.slice(0, 12000) });
+				if (messages.length === 0) return;
+				// The kernel validates IdFields strictly: user_id is required even though the
+				// agent and team already identify the memory scope.
+				const me = await identity();
+				const data = await kernel('/v3/skill/conversation/add', {
+					user_id: me.userId,
+					team_id: selection.teamId,
+					agent_id: selection.agentId,
+					session_id: sessionId,
+					messages,
+				});
+				debug({
+					at: 'learn',
+					sessionId,
+					agent: selection.agentId,
+					chars: userText.length + assistantText.length,
+					tools: toolEntries.length,
+					status: data.status ?? null,
+					archived: data.archived?.reason ?? null,
+				});
+			} catch (error) {
+				debug({ at: 'learn-error', sessionId, message: String(error?.message ?? error) });
+			}
+		}
+
+		const onTurnStopping = function (payload) {
+			const sessionId = String(payload?.agent?.id ?? '');
+			if (sessionId === '') return;
+			const assistantText = state.assistantText.get(sessionId) ?? '';
+			state.assistantText.delete(sessionId);
+			const userText = writeBackText(state.lastUser.get(sessionId) ?? '');
+			state.lastUser.delete(sessionId);
+			const toolEntries = state.turnTools.get(sessionId) ?? [];
+			state.turnTools.delete(sessionId);
+
+			if (settings.writeMemory === true) {
+				if (userText.length < 20) {
+					debug({ at: 'write-skip', sessionId, reason: 'too-short', chars: userText.length });
+				} else {
+					void writeMemory(sessionId, userText);
+				}
+			}
+			if (settings.skillLearning !== true) return;
+			if (userText.length + assistantText.length + toolEntries.length < 20) {
+				debug({ at: 'learn-skip', sessionId, reason: 'too-short' });
+				return;
+			}
+			const previous = state.learnChains.get(sessionId) ?? Promise.resolve();
+			const next = previous
+				.catch(() => {})
+				.then(() => learnSkills(sessionId, userText, assistantText, toolEntries))
+				.finally(() => {
+					if (state.learnChains.get(sessionId) === next) state.learnChains.delete(sessionId);
+				});
+			state.learnChains.set(sessionId, next);
 		};
 		const off = ctx.on('agent/turn-stopping', onTurnStopping, { global: true });
 		return () => off();
@@ -845,6 +970,7 @@ export function apply(ctx, config) {
 								refreshMs: settings.refreshMs,
 								kernelUrl: kernelBase(),
 								tools: settings.tools,
+								skillLearning: settings.skillLearning,
 								debug: settings.debug,
 							},
 						});
@@ -993,6 +1119,7 @@ export function apply(ctx, config) {
 					if (typeof body.debug === 'boolean') patch.debug = body.debug;
 					if (typeof body.kernelUrl === 'string') patch.kernelUrl = body.kernelUrl.trim().replace(/\/+$/, '');
 					if (typeof body.tools === 'boolean') patch.tools = body.tools;
+					if (typeof body.skillLearning === 'boolean') patch.skillLearning = body.skillLearning;
 					if (Object.keys(patch).length === 0) {
 						reply(response, 400, { error: 'no editable field in request' });
 						return;

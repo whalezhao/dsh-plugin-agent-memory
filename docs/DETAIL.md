@@ -23,7 +23,8 @@
 | `layers` | 每轮预注入的记忆层，逗号分隔，默认 `L3,L2`；需要更细的原文可加 `L1,L0`，或用 `am_memory_search` 按需查 |
 | `timeoutMs` | 单次 Hub 请求超时 |
 | `kernelUrl` | 内核 API 地址（知识库 / code-graph / 技能），默认按 Hub 主机名 + `8420` 推断；显式填写更稳妥 |
-| `tools` | 是否注册上述 4 个资产工具（默认开） |
+| `tools` | 是否注册上述资产工具（默认开） |
+| `skillLearning` | 每轮结束后把该轮对话（用户消息 + 工具调用/结果 + 助手回复）写入内核 `/v3/skill/conversation/add`，让 agent-memory 归档会话并抽取技能（默认关） |
 | `debug` | 是否写诊断日志（默认关） |
 
 Host 半侧导出了 `z.object` 形式的 `Config`（`userKey` 标了 `role('secret')`），因此插件详情页也能看到同名字段的表单；字段保存走框架的 `configEditor`，写入后提示重启插件以重建内存状态。
@@ -49,6 +50,7 @@ AM 一套部署有四个服务，插件只用到其中三个，且只有两个�
 - 写回时会丢掉运行期注入的噪声文本（子 agent 完成通知、审批策略变更通知、计划任务消息、技能注入），否则这些模板文字会污染记忆。
 - Hub 没有可用的按条删除路由（`chat-memory/clear` 恒返回 `BLOCK_NOT_FOUND`），写错的记忆只能在记忆管理界面清理。
 - 团队与 agent 列表有缓存，默认 10 秒（`refreshMs`），选择器按同一间隔自动刷新。
+- 技能自学习走内核 `/v3/skill/conversation/add`：每轮一次、按 session 严格串行、只在该会话选了专家时发送（团队与 agent 由专家提供）。内核按阈值（约 10 次工具调用或 40 KiB）归档后才会排入技能抽取任务，短回合返回 `ok` 而非 `archived` 属正常。
 - 资产工具只读：知识库 / code-graph 走知识服务的 `tools/list` + `tools/call`，技能走内核 `/v3/skill/*`；user key 只在 Host 里加进请求头，不进 prompt、不进浏览器。
 - code-graph 是分支快照，需要某段代码此刻的精确内容时应读工作区源码；插件在工具描述里也这样要求模型。
 - 插件自带 `GET /plugins/agent-memory/health`（回连 Hub 校验 userkey 并汇总团队 / agent 数）与 `POST /plugins/agent-memory/config`（保存设置）；两条路由都只接受回环地址来源的浏览器请求，跨站请求返回 403。

@@ -50,10 +50,22 @@ Open the plugin's settings page (or the panel's gear button) and set:
 | `layers` | Memory layers injected each turn (default `L3,L2`, matching the official proxy) |
 | `timeoutMs` | Per-request timeout (default 6000) |
 | `kernelUrl` | Kernel API base for wiki / code-graph / skills (default: Hub host on port 8420). The knowledge service address is discovered from the kernel, and the proxy endpoint is not used |
-| `tools` | Register the four read-only asset tools (default on) |
+| `tools` | Register the read-only asset tools (default on) |
+| `skillLearning` | Send each finished turn to the kernel (`/v3/skill/conversation/add`) so agent-memory can archive it and extract skills (default **off**) |
 | `debug` | Append diagnostics to `~/.dsh/agent-memory-debug.log` (default off, 256 KiB cap) |
 
 With no `hubUrl` or `userKey` the plugin stays idle: the selector is hidden and nothing is sent.
+
+## Skill learning
+
+agent-memory grows skills by reading finished conversations. With `skillLearning` on, each closed
+turn is posted to the kernel with its user message, the turn's tool calls and results, and the
+assistant's reply. The kernel buffers turns per session and archives them on its own thresholds
+(roughly ten tool calls or 40 KiB), which is what queues a skill-extraction task; a single short
+turn staying `ok` instead of `archived` is expected.
+
+The plugin sends one turn per request, strictly ordered per session, and only when the session has an
+expert selected (the expert supplies the team and agent the skill belongs to).
 
 ## What data leaves the machine
 
