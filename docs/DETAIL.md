@@ -28,6 +28,19 @@
 
 Host 半侧导出了 `z.object` 形式的 `Config`（`userKey` 标了 `role('secret')`），因此插件详情页也能看到同名字段的表单；字段保存走框架的 `configEditor`，写入后提示重启插件以重建内存状态。
 
+## 需要配置哪些服务
+
+AM 一套部署有四个服务，插件只用到其中三个，且只有两个需要填：
+
+| 服务 | 本实例地址 | 插件是否用 | 配置项 |
+| --- | --- | --- | --- |
+| Panel UI（Memory Hub 控制面） | `:8125` | 用：`auth/verify`、`team/list`、`agent/list`、`chat-memory/*` | `hubUrl` + `userKey`（必填） |
+| Core Gateway（记忆内核） | `:8420` | 用：`/v3/knowledge/list`、`/v3/skill/*` | `kernelUrl`（可留空，按 Hub 主机名 + 8420 推断） |
+| Knowledge 知识服务 | `:8424` | 用：每个资源的 `/tools/list`、`/tools/call` | **不需要配**：地址由内核 `knowledge/list` 返回的 `service_url` 下发，一个实例可能有多个 |
+| Proxy 客户端接入点 | `:8096` | **不用**：那条链路是把整轮 LLM 请求换到 AM，本插件走 Host 内直连 | 无 |
+
+「检测连接」会分别探测这三个用到的服务，任何一项挂掉会在面板上直接点名。
+
 ## 边界
 
 - user key 只存在 Host 进程里，浏览器侧只访问本机同源路由，不接触凭据。

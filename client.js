@@ -138,7 +138,7 @@ window.__ModuleLoader__.load({
 			const [config, setConfig] = React.useState(null);
 			const [configured, setConfigured] = React.useState(true);
 			const [health, setHealth] = React.useState({ state: 'idle', text: '连接未检测' });
-			const [form, setForm] = React.useState({ hubUrl: '', instanceId: '', userKey: '' });
+			const [form, setForm] = React.useState({ hubUrl: '', instanceId: '', kernelUrl: '', userKey: '' });
 			const [flags, setFlags] = React.useState({ injectMemory: true, writeMemory: false });
 			const [refreshMs, setRefreshMs] = React.useState(10000);
 			const [saving, setSaving] = React.useState(false);
@@ -160,6 +160,7 @@ window.__ModuleLoader__.load({
 							setForm({
 								hubUrl: String(current.hubUrl ?? ''),
 								instanceId: String(current.instanceId ?? ''),
+								kernelUrl: String(current.kernelUrl ?? ''),
 								userKey: '',
 							});
 							setFlags({
@@ -181,9 +182,13 @@ window.__ModuleLoader__.load({
 				json(`${ROUTE}/health`)
 					.then((payload) => {
 						const agents = (payload.teams ?? []).reduce((total, team) => total + (team.agents ?? 0), 0);
+						const down = (payload.services ?? []).filter((service) => service.ok !== true);
 						setHealth({
-							state: 'ok',
-							text: `已连接 · ${payload.user?.username ?? '未知用户'} · ${(payload.teams ?? []).length} 团队 / ${agents} agent · ${payload.latencyMs ?? '?'}ms`,
+							state: down.length === 0 && payload.ok !== false ? 'ok' : 'bad',
+							text:
+								down.length === 0
+									? `已连接 · ${payload.user?.username ?? '未知用户'} · ${(payload.teams ?? []).length} 团队 / ${agents} agent`
+									: `部分服务不可用：${down.map((service) => `${service.name}(${service.detail})`).join('；')}`,
 						});
 					})
 					.catch((failure) => setHealth({ state: 'bad', text: `连接失败：${String(failure.message ?? failure)}` }));
@@ -198,6 +203,7 @@ window.__ModuleLoader__.load({
 					body: JSON.stringify({
 						hubUrl: form.hubUrl,
 						instanceId: form.instanceId,
+						kernelUrl: form.kernelUrl,
 						userKey: form.userKey,
 						injectMemory: flags.injectMemory,
 						refreshMs,
@@ -400,6 +406,18 @@ window.__ModuleLoader__.load({
 						value: form.instanceId,
 						placeholder: 'default',
 						onChange: (event) => setForm({ ...form, instanceId: event.target.value }),
+					}),
+				),
+				h(
+					'label',
+					{ style: fieldStyle },
+					h('span', { style: fieldLabelStyle }, '内核地址（选填，默认 Hub 主机名:8420）'),
+					h('input', {
+						style: inputStyle,
+						type: 'text',
+						value: form.kernelUrl,
+						placeholder: 'http://memhub.example.com:8420',
+						onChange: (event) => setForm({ ...form, kernelUrl: event.target.value }),
 					}),
 				),
 				h(

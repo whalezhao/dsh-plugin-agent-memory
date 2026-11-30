@@ -884,13 +884,58 @@ export function apply(ctx, config) {
 								owned,
 							});
 						}
+						// The asset tools depend on two more services; report them separately so a
+						// broken kernel or knowledge endpoint is visible without reading logs.
+						const services = [
+							{ name: 'hub', url: settings.hubUrl, ok: true, detail: `user ${me.username || me.userId}` },
+						];
+						let knowledgeItem = null;
+						try {
+							const items = await knowledgeResourcesAll();
+							knowledgeItem = items[0] ?? null;
+							services.push({
+								name: 'kernel',
+								url: kernelBase(),
+								ok: true,
+								detail: `${items.length} 个知识资源`,
+							});
+						} catch (error) {
+							services.push({
+								name: 'kernel',
+								url: kernelBase(),
+								ok: false,
+								detail: String(error?.message ?? error),
+							});
+						}
+						if (knowledgeItem !== null) {
+							try {
+								await knowledgeService(knowledgeItem.service_url, '/tools/list', {
+									knowledge_id: knowledgeItem.knowledge_id,
+								});
+								services.push({
+									name: 'knowledge',
+									url: String(knowledgeItem.service_url),
+									ok: true,
+									detail: `tools/list 可达（${knowledgeItem.name}）`,
+								});
+							} catch (error) {
+								services.push({
+									name: 'knowledge',
+									url: String(knowledgeItem.service_url),
+									ok: false,
+									detail: String(error?.message ?? error),
+								});
+							}
+						}
 						reply(response, 200, {
-							ok: true,
+							ok: services.every((service) => service.ok),
 							hubUrl: settings.hubUrl,
+							kernelUrl: kernelBase(),
 							latencyMs: Date.now() - startedAt,
 							user: { userId: me.userId, username: me.username },
 							agents: agentCount,
 							teams: teamDetails,
+							services,
 						});
 					} catch (error) {
 						reply(response, 502, { ok: false, error: String(error?.message ?? error) });
