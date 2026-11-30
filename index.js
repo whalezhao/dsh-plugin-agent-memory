@@ -283,7 +283,9 @@ export function apply(ctx, config) {
 					debug({ at: 'skip-no-selection', sessionId });
 					return decision;
 				}
-				const dedupeKey = `${sessionId}:${query}`;
+				// The expert is part of the key: switching experts mid-session must re-recall even
+				// when the user repeats the same question.
+				const dedupeKey = `${sessionId}:${selection.agentId}:${query}`;
 				if (state.lastInjection.get(sessionId) === dedupeKey) return decision;
 				const hits = await recall(selection, query);
 				debug({ at: 'recall', sessionId, agent: selection.agentId, query: query.slice(0, 60), hits: hits.length });

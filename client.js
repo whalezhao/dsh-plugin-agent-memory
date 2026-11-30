@@ -229,12 +229,12 @@ window.__ModuleLoader__.load({
 					.finally(() => setBusy(false));
 			}, []);
 
-			const sortedAgents = React.useMemo(() => {
-				const owned = agents.filter((agent) => agent.owned !== false);
-				const rest = agents.filter((agent) => agent.owned === false);
-				return [...owned, ...rest];
-			}, [agents]);
-			const ownedCount = sortedAgents.filter((agent) => agent.owned !== false).length;
+			// Only agents this user key owns can serve as an expert; the Hub refuses cross-owner
+			// memory reads, so listing the rest would only offer dead entries.
+			const visibleAgents = React.useMemo(
+				() => agents.filter((agent) => agent.owned !== false),
+				[agents],
+			);
 
 			const choose = React.useCallback(
 				(agent) => {
@@ -456,32 +456,32 @@ window.__ModuleLoader__.load({
 					? null
 					: h('div', { style: { ...mutedStyle, marginTop: '4px' } }, 'Agent / 专家'),
 				busy ? h('div', { style: mutedStyle }, '加载中…') : null,
-				...sortedAgents.map((agent) =>
+				...visibleAgents.map((agent) =>
 					h(
 						'button',
 						{
 							key: agent.agentId,
 							type: 'button',
-							disabled: agent.owned === false,
-							title: agent.owned === false ? '这是他人的 agent，你的 userkey 无权读写其记忆' : agent.description,
+							title: agent.description,
 							style: {
 								...rowStyle,
-								opacity: agent.owned === false ? 0.4 : agent.status === 'active' ? 1 : 0.5,
-								cursor: agent.owned === false ? 'not-allowed' : 'pointer',
+								opacity: agent.status === 'active' ? 1 : 0.5,
+								cursor: 'pointer',
 							},
 							onClick: () => choose(agent),
 						},
-						agent.owned === false ? `${agent.name} · 无权限` : agent.name,
+						agent.name,
 						agent.description
 							? h('span', { style: { display: 'block', opacity: 0.6, fontSize: '11px' } }, agent.description)
 							: null,
 					),
 				),
-				sortedAgents.length === 0 && !busy && teams.length > 0
-					? h('div', { style: mutedStyle }, '该团队下没有 agent')
-					: null,
-				sortedAgents.length > 0 && ownedCount === 0 && !busy
-					? h('div', { style: mutedStyle }, '该团队下没有属于你的 agent，无法作为专家')
+				visibleAgents.length === 0 && !busy && teams.length > 0
+					? h(
+							'div',
+							{ style: mutedStyle },
+							agents.length === 0 ? '该团队下没有 agent' : '该团队下没有属于你的 agent，无法作为专家',
+						)
 					: null,
 				selection
 					? h(
