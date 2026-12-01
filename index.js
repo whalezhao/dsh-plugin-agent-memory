@@ -947,7 +947,16 @@ export function apply(ctx, config) {
 	 */
 	ctx.effect(() => {
 		if (settings.tools !== true || !configured) return () => {};
-		const tools = ctx.tools;
+		// Reading the service itself can throw in builds that enforce inject declarations,
+		// and an abort here would also skip the browser routes registered further down.
+		let tools;
+		try {
+			tools = ctx.tools;
+		} catch (error) {
+			ctx.logger?.warn?.(`[agent-memory] tools unavailable: ${error?.message ?? error}`);
+			debug({ at: 'tools-error', message: String(error?.message ?? error) });
+			return () => {};
+		}
 		if (tools === undefined || typeof tools.register !== 'function') {
 			ctx.logger?.warn?.('[agent-memory] tools service unavailable; asset tools not registered');
 			return () => {};
@@ -1219,6 +1228,8 @@ export function apply(ctx, config) {
 			return '';
 		}
 	})();
+
+	debug({ at: 'apply', origin, routes: 'mounting' });
 
 	/**
 	 * These routes are same-origin browser calls, so only the transport address is a hard
