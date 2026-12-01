@@ -170,6 +170,15 @@ window.__ModuleLoader__.load({
 			if (response.status === 404) {
 				throw new Error(t('插件路由未就绪（404）：重新加载插件或刷新页面后重试'));
 			}
+			// A 405 here is DSH's static fallback answering a request no plugin route claimed:
+			// the Host half never mounted, so point at activation instead of a bare status code.
+			if (response.status === 405) {
+				throw new Error(
+					t(
+						'插件的 Host 半侧没有挂上路由（405）：确认插件在该 profile 里已启用且 DSH 版本不低于引擎要求，然后重新加载插件',
+					),
+				);
+			}
 			if (!response.ok) throw new Error(payload?.error ?? `HTTP ${response.status}`);
 			return payload;
 		}

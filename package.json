@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-agent-memory",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "type": "module",
   "description": "Tencent agent-memory integration for DeepSeek Harness: pick a team agent as an expert, recall its memories, honour the wiki / code-graph / skill assets the Hub binds to it, and feed finished turns back for skill learning.",
   "license": "MIT",
