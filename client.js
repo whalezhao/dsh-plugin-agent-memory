@@ -183,6 +183,18 @@ window.__ModuleLoader__.load({
 			return payload;
 		}
 
+		// The panel unmounts when the user switches conversation, so an unsaved form would be
+		// lost. Keep the draft in the plugin's client module: same page, different session.
+		let formDraft = null;
+
+		const editForm = (setForm, patch) => {
+			setForm((previous) => {
+				const next = { ...previous, ...patch };
+				formDraft = next;
+				return next;
+			});
+		};
+
 		function ExpertSelector(props) {
 			const sessionId = props.sessionId;
 			const [open, setOpen] = React.useState(false);
@@ -196,7 +208,9 @@ window.__ModuleLoader__.load({
 			const [config, setConfig] = React.useState(null);
 			const [configured, setConfigured] = React.useState(true);
 			const [health, setHealth] = React.useState({ state: 'idle', text: t('连接未检测') });
-			const [form, setForm] = React.useState({ hubUrl: '', instanceId: '', kernelUrl: '', userKey: '' });
+			const [form, setForm] = React.useState(
+				() => formDraft ?? { hubUrl: '', instanceId: '', kernelUrl: '', userKey: '' },
+			);
 			const [flags, setFlags] = React.useState({ injectMemory: true, writeMemory: false, skillLearning: false });
 			const [refreshMs, setRefreshMs] = React.useState(10000);
 			const [activity, setActivity] = React.useState(null);
@@ -239,11 +253,15 @@ window.__ModuleLoader__.load({
 							setConfig(current);
 						}
 						if (current && canHydrateForm()) {
-							setForm({
-								hubUrl: String(current.hubUrl ?? ''),
-								instanceId: String(current.instanceId ?? ''),
-								kernelUrl: String(current.kernelUrl ?? ''),
-								userKey: '',
+							setForm((previous) => {
+								// A draft the user typed but has not saved outranks the stored values.
+								if (formDraft !== null) return formDraft;
+								return {
+									hubUrl: String(current.hubUrl ?? ''),
+									instanceId: String(current.instanceId ?? ''),
+									kernelUrl: String(current.kernelUrl ?? ''),
+									userKey: previous.userKey ?? '',
+								};
 							});
 							setFlags({
 								injectMemory: current.injectMemory !== false,
@@ -260,7 +278,7 @@ window.__ModuleLoader__.load({
 				};
 			}, [sessionId]);
 
-			const checkHealth = React.useCallback(() => {
+			const checkHealth = React.useCallback(function probe(retries = 0) {
 				setHealth({ state: 'busy', text: t('检测中…') });
 				json(`${ROUTE}/health`)
 					.then((payload) => {
@@ -280,7 +298,16 @@ window.__ModuleLoader__.load({
 									),
 						});
 					})
-					.catch((failure) => setHealth({ state: 'bad', text: msg(`连接失败：${String(failure.message ?? failure)}`, `Connection failed: ${String(failure.message ?? failure)}`) }));
+					.catch((failure) => {
+						// Saving a field restarts this plugin, so its routes vanish for a moment.
+						// Retrying beats reporting the restart as a failed connection.
+						if (retries > 0) {
+							setHealth({ state: 'busy', text: t('插件正在重启，稍后自动重试…') });
+							window.setTimeout(() => probe(retries - 1), 900);
+							return;
+						}
+						setHealth({ state: 'bad', text: msg(`连接失败：${String(failure.message ?? failure)}`, `Connection failed: ${String(failure.message ?? failure)}`) });
+					});
 			}, []);
 
 			const saveConfig = React.useCallback(() => {
@@ -301,12 +328,13 @@ window.__ModuleLoader__.load({
 					}),
 				})
 					.then((payload) => {
+						formDraft = null;
 						setView('list');
 						setForm((previous) => ({ ...previous, userKey: '' }));
 						// The Host restarts this plugin to apply an ordinary config field.
 						window.setTimeout(() => {
 							loadState();
-							checkHealth();
+							checkHealth(4);
 						}, 1200);
 						setHealth({ state: 'busy', text: msg(
 							`已保存（${(payload.saved ?? []).join(', ')}），正在重启插件…`,
@@ -585,7 +613,7 @@ window.__ModuleLoader__.load({
 						type: 'text',
 						value: form.hubUrl,
 						placeholder: 'http://memhub.example.com:8125',
-						onChange: (event) => setForm({ ...form, hubUrl: event.target.value }),
+						onChange: (event) => editForm(setForm, { hubUrl: event.target.value }),
 					}),
 				),
 				h(
@@ -597,7 +625,7 @@ window.__ModuleLoader__.load({
 						type: 'text',
 						value: form.instanceId,
 						placeholder: 'default',
-						onChange: (event) => setForm({ ...form, instanceId: event.target.value }),
+						onChange: (event) => editForm(setForm, { instanceId: event.target.value }),
 					}),
 				),
 				h(
@@ -609,7 +637,7 @@ window.__ModuleLoader__.load({
 						type: 'text',
 						value: form.kernelUrl,
 						placeholder: 'http://memhub.example.com:8420',
-						onChange: (event) => setForm({ ...form, kernelUrl: event.target.value }),
+						onChange: (event) => editForm(setForm, { kernelUrl: event.target.value }),
 					}),
 				),
 				h(
@@ -621,7 +649,7 @@ window.__ModuleLoader__.load({
 						type: 'password',
 						value: form.userKey,
 						placeholder: config?.userKeySet ? msg(`已保存 ${config.userKeyHint ?? ''}（留空不修改）`, `Saved ${config.userKeyHint ?? ''} (leave empty to keep)`) : 'sk-mem-...',
-						onChange: (event) => setForm({ ...form, userKey: event.target.value }),
+						onChange: (event) => editForm(setForm, { userKey: event.target.value }),
 					}),
 				),
 				h(

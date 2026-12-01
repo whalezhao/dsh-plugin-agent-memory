@@ -62,6 +62,8 @@ With no `hubUrl` or `userKey` the plugin stays idle: the selector is hidden and 
 
 ## Where state lives
 
+Unsaved settings input survives switching conversations (the draft lives in the plugin's client module), and after a save the panel retries the connection check while the plugin restarts.
+
 - The user key is stored in the DSH **credentials** store (`dsh-plugin-agent-memory/user-key`), not
   in the profile's `cordis.patch.yml`; the config field is only a fallback for headless setups.
   Saving a key from the panel migrates it there and blanks the config copy.
