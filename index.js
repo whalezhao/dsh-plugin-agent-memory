@@ -23,6 +23,10 @@ const DEBUG_LOG_LIMIT = 256 * 1024;
 /** Explicit expert choices outlive the process: a plugin reload or an app restart must not
  *  silently drop the user back to 「请选择专家」 mid-conversation. */
 const SELECTIONS_FILE = `${homedir()}/.dsh/agent-memory-selections.json`;
+/** A DSH upgrade can rewrite the profile patch and drop plugin rows, which would leave the
+ *  plugin loaded but unconfigured. Keep a private copy of the non-secret settings and fall
+ *  back to it when the profile says nothing. */
+const CONFIG_FILE = `${homedir()}/.dsh/agent-memory-config.json`;
 const SELECTIONS_LIMIT = 200;
 
 /**
@@ -130,7 +134,35 @@ export function parseLayers(value) {
 	return picked.length > 0 ? picked : ['L3', 'L2'];
 }
 
-export function normalizeConfig(config) {
+export function readConfigFallback() {
+	try {
+		const parsed = JSON.parse(readFileSync(CONFIG_FILE, 'utf8'));
+		return parsed !== null && typeof parsed === 'object' ? parsed : {};
+	} catch {
+		return {};
+	}
+}
+
+function writeConfigFallback(settings) {
+	try {
+		const { userKey: _ignored, ...rest } = settings;
+		writeFileSync(CONFIG_FILE, `${JSON.stringify(rest, null, 2)}\n`, { mode: 0o600 });
+	} catch {
+		/* the copy is a convenience, never a requirement */
+	}
+}
+
+function mergeConfig(fallback, config) {
+	const merged = { ...fallback };
+	for (const [key, value] of Object.entries(config ?? {})) {
+		if (value === undefined) continue;
+		if (typeof value === 'string' && value === '') continue;
+		merged[key] = value;
+	}
+	return merged;
+}
+
+function normalizeConfig(config) {
 	const value = config ?? {};
 	return {
 		hubUrl: String(value.hubUrl ?? '').replace(/\/+$/, ''),
@@ -157,7 +189,8 @@ export function normalizeConfig(config) {
 export const inject = ['tools'];
 
 export function apply(ctx, config) {
-	const settings = normalizeConfig(config);
+	const fallback = readConfigFallback();
+	const settings = normalizeConfig(mergeConfig(fallback, config));
 	const configured = settings.hubUrl !== '';
 
 	/**
@@ -1478,12 +1511,19 @@ export function apply(ctx, config) {
 						return;
 					}
 					debug({ at: 'config-save', fields: Object.keys(patch) });
+					let nextConfig = null;
 					try {
-						await editor.edit(entry, (current) => ({ ...current, ...patch }));
+						await editor.edit(entry, (current) => {
+							nextConfig = { ...current, ...patch };
+							return nextConfig;
+						});
 					} catch (error) {
 						reply(response, 409, { error: String(error?.message ?? error) });
 						return;
 					}
+					// Also keep the copy: a profile rewrite would otherwise lose every setting above.
+					// The finished row is the source, not the patch, or untouched fields would be lost.
+					writeConfigFallback(normalizeConfig(nextConfig ?? patch));
 					reply(response, 200, { saved: Object.keys(patch) });
 				},
 			}),
