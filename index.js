@@ -533,7 +533,13 @@ export function apply(ctx, config) {
 	/** Trims the kernel listing to a budget and returns it with its skill ids. */
 	function trimSkillIndex(listing) {
 		const ids = [...listing.matchAll(/id=([A-Za-z0-9-]+)/g)].map((match) => match[1]);
-		const lines = listing.split('\n').map((line) => (line.length > 160 ? `${line.slice(0, 160)}…` : line));
+		// The kernel wraps its catalogue in the same tag DSH uses for its own skills, so the wrapper
+		// is replaced by an `agent-memory-skills` one: two identically named blocks in one prompt
+		// leave the model guessing which catalogue an entry came from.
+		const lines = listing
+			.split('\n')
+			.filter((line) => line.trim() !== '<available_skills>' && line.trim() !== '</available_skills>')
+			.map((line) => (line.length > 160 ? `${line.slice(0, 160)}…` : line));
 		let text = lines.join('\n');
 		if (text.length > SKILL_INDEX_LIMIT) text = `${text.slice(0, SKILL_INDEX_LIMIT)}\n…（技能目录已截断，用 am_skill_search 继续查找）`;
 		return { text, ids };
@@ -714,7 +720,7 @@ export function apply(ctx, config) {
 				if (listing !== null) {
 					const trimmed = trimSkillIndex(listing);
 					sections.push(
-						`<available_skills expert="${escapeAttribute(selection.agentName)}" count="${trimmed.ids.length}">\n${trimmed.text}\n</available_skills>\n先用 am_skill_read（传 id）读取正文再按步骤执行；需要找别的技能时用 am_skill_search。`,
+						`<agent-memory-skills expert="${escapeAttribute(selection.agentName)}" count="${trimmed.ids.length}">\n${trimmed.text}\n</agent-memory-skills>\n这些是 agent-memory 里绑定给该专家的技能：先用 am_skill_read（传 id）读取正文再按步骤执行；需要找别的技能时用 am_skill_search。`,
 					);
 				}
 				if (sections.length === 0) return decision;
