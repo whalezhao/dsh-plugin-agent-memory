@@ -134,7 +134,7 @@ export function parseLayers(value) {
 	return picked.length > 0 ? picked : ['L3', 'L2'];
 }
 
-export function readConfigFallback() {
+function readConfigFallback() {
 	try {
 		const parsed = JSON.parse(readFileSync(CONFIG_FILE, 'utf8'));
 		return parsed !== null && typeof parsed === 'object' ? parsed : {};
@@ -162,7 +162,7 @@ function mergeConfig(fallback, config) {
 	return merged;
 }
 
-function normalizeConfig(config) {
+export function normalizeConfig(config) {
 	const value = config ?? {};
 	return {
 		hubUrl: String(value.hubUrl ?? '').replace(/\/+$/, ''),
