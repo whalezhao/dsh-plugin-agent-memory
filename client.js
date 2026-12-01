@@ -194,6 +194,20 @@ window.__ModuleLoader__.load({
 			const [memory, setMemory] = React.useState({ layer: 'L3', items: [], counts: null, query: '', loading: false });
 			const [saving, setSaving] = React.useState(false);
 
+			// A background poll must never overwrite what the user is typing. The settings form is
+			// only hydrated when that view is open and no field has focus.
+			const viewRef = React.useRef('list');
+			viewRef.current = view;
+			const canHydrateForm = () => {
+				if (viewRef.current !== 'settings') return false;
+				try {
+					const active = document.activeElement;
+					return active === null || !/^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName);
+				} catch {
+					return true;
+				}
+			};
+
 			const loadState = React.useCallback(() => {
 				let alive = true;
 				json(`${ROUTE}/state?session=${encodeURIComponent(String(sessionId ?? ''))}`)
@@ -201,7 +215,12 @@ window.__ModuleLoader__.load({
 						if (!alive) return;
 						setTeams(payload.teams ?? []);
 						setSelection(payload.selection ?? null);
-						setTeamId(payload.selection?.teamId ?? payload.teams?.[0]?.teamId ?? '');
+						// Keep the team the user is browsing; only fall back when it disappeared.
+						setTeamId((prev) => {
+							const teams = payload.teams ?? [];
+							if (prev !== '' && teams.some((team) => team.teamId === prev)) return prev;
+							return payload.selection?.teamId ?? teams[0]?.teamId ?? '';
+						});
 						setConfigured(payload.configured !== false);
 						setActivity(payload.activity ?? null);
 						if (Number.isFinite(payload.config?.refreshMs)) setRefreshMs(payload.config.refreshMs);
@@ -209,6 +228,8 @@ window.__ModuleLoader__.load({
 						const current = payload.config ?? null;
 						if (current) {
 							setConfig(current);
+						}
+						if (current && canHydrateForm()) {
 							setForm({
 								hubUrl: String(current.hubUrl ?? ''),
 								instanceId: String(current.instanceId ?? ''),
@@ -307,9 +328,12 @@ window.__ModuleLoader__.load({
 			React.useEffect(() => {
 				if (!open) return undefined;
 				const id = window.setInterval(() => {
+					// Refreshing the agent list while the settings form is open is pointless and
+					// risks re-rendering the fields the user is editing.
+					if (viewRef.current === 'settings') return;
 					loadState();
 					if (teamId !== '') loadAgents(teamId);
-				}, Math.max(3000, refreshMs));
+				}, Math.max(5000, refreshMs));
 				return () => window.clearInterval(id);
 			}, [open, teamId, refreshMs, loadState, loadAgents]);
 
@@ -526,7 +550,14 @@ window.__ModuleLoader__.load({
 						{
 							type: 'button',
 							style: { ...linkButtonStyle, fontWeight: view === 'settings' ? 600 : 400 },
-							onClick: () => setView(view === 'settings' ? 'list' : 'settings'),
+							onClick: () => {
+								const next = view === 'settings' ? 'list' : 'settings';
+								setView(next);
+								if (next === 'settings') {
+									viewRef.current = 'settings';
+									loadState();
+								}
+							},
 						},
 						view === 'settings' ? t('返回列表') : t('设置'),
 					),
@@ -629,7 +660,7 @@ window.__ModuleLoader__.load({
 					h('input', {
 						style: inputStyle,
 						type: 'number',
-						min: 3,
+						min: 5,
 						max: 600,
 						value: String(Math.round(refreshMs / 1000)),
 						onChange: (event) => {

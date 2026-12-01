@@ -51,11 +51,11 @@ export const Config = z.object({
 	timeoutMs: z.number().min(1000).step(500).default(6000).description('单次 Hub 请求超时（毫秒）'),
 	refreshMs: z
 		.number()
-		.min(3000)
+		.min(5000)
 		.max(600000)
 		.step(1000)
 		.default(DEFAULT_REFRESH_MS)
-		.description('团队/agent 列表缓存与选择器自动刷新的间隔（毫秒，默认 10 秒）'),
+		.description('团队/agent 列表缓存与选择器自动刷新的间隔（毫秒，最小 5000，默认 10 秒；设置页打开时不刷新，避免打断输入）'),
 	kernelUrl: z
 		.string()
 		.default('')
@@ -135,7 +135,7 @@ export function normalizeConfig(config) {
 		topK: Number.isFinite(value.topK) ? Math.max(1, Math.min(10, value.topK)) : 4,
 		layers: parseLayers(value.layers),
 		timeoutMs: Number.isFinite(value.timeoutMs) ? Math.max(1000, value.timeoutMs) : 6000,
-		refreshMs: Number.isFinite(value.refreshMs) ? Math.max(3000, Math.min(600000, value.refreshMs)) : DEFAULT_REFRESH_MS,
+		refreshMs: Number.isFinite(value.refreshMs) ? Math.max(5000, Math.min(600000, value.refreshMs)) : DEFAULT_REFRESH_MS,
 		kernelUrl: typeof value.kernelUrl === 'string' ? value.kernelUrl.trim().replace(/\/+$/, '') : '',
 		tools: value.tools !== false,
 		skillLearning: value.skillLearning === true,
@@ -1300,7 +1300,7 @@ export function apply(ctx, config) {
 					if (typeof body.layers === 'string') patch.layers = parseLayers(body.layers).join(',');
 					if (Number.isFinite(body.timeoutMs)) patch.timeoutMs = Math.max(1000, body.timeoutMs);
 					if (Number.isFinite(body.refreshMs)) {
-						patch.refreshMs = Math.max(3000, Math.min(600000, body.refreshMs));
+						patch.refreshMs = Math.max(5000, Math.min(600000, body.refreshMs));
 					}
 					if (typeof body.debug === 'boolean') patch.debug = body.debug;
 					if (typeof body.kernelUrl === 'string') patch.kernelUrl = body.kernelUrl.trim().replace(/\/+$/, '');

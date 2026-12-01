@@ -50,6 +50,7 @@ Open the plugin's settings page (or the panel's gear button) and set:
 | `topK` | Max memories per recall (1–10, default 4) |
 | `layers` | Memory layers injected each turn (default `L3,L2`, matching the official proxy) |
 | `timeoutMs` | Per-request timeout (default 6000) |
+| `refreshMs` | List cache / auto-refresh interval in ms (minimum 5000, default 10000); refresh pauses while the settings form is open, so it cannot overwrite what you are typing |
 | `kernelUrl` | Kernel API base for wiki / code-graph / skills (default: Hub host on port 8420). The knowledge service address is discovered from the kernel, and the proxy endpoint is not used |
 | `tools` | Register the read-only asset tools (default on) |
 | `skillLearning` | Send each finished turn to the kernel (`/v3/skill/conversation/add`) so agent-memory can archive it and extract skills (default **off**) |

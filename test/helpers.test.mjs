@@ -96,7 +96,7 @@ describe('normalizeConfig', () => {
   it('clamps tunables into their supported range', () => {
     const config = normalizeConfig({ topK: 99, refreshMs: 1, timeoutMs: 10 });
     expect(config.topK).toBe(10);
-    expect(config.refreshMs).toBe(3000);
+    expect(config.refreshMs).toBe(5000);
     expect(config.timeoutMs).toBe(1000);
   });
 

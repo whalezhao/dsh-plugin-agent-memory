@@ -50,7 +50,7 @@ AM 一套部署有四个服务，插件只用到其中三个，且只有两个�
 - 只允许选中自己的 agent（`owner_user_id` 必须等于当前 user key 的用户）；他人 agent 的选择请求返回 403 `NOT_YOUR_AGENT`，因为记忆块读写都会被 Hub 拒绝。
 - 写回时会丢掉运行期注入的噪声文本（子 agent 完成通知、审批策略变更通知、计划任务消息、技能注入），否则这些模板文字会污染记忆。
 - Hub 没有可用的按条删除路由（`chat-memory/clear` 恒返回 `BLOCK_NOT_FOUND`），写错的记忆只能在记忆管理界面清理。
-- 团队与 agent 列表有缓存，默认 10 秒（`refreshMs`），选择器按同一间隔自动刷新。
+- 团队与 agent 列表有缓存，默认 10 秒（`refreshMs`，最小 5000 毫秒）；选择器打开时按同一间隔自动刷新，但**设置页打开期间不刷新**，且后台刷新不会回写正在编辑的表单字段——否则会把手输的地址/key 冲掉。
 - 技能自学习走内核 `/v3/skill/conversation/add`：每轮一次、按 session 严格串行、只在该会话选了专家时发送（团队与 agent 由专家提供）。内核按阈值（约 10 次工具调用或 40 KiB）归档后才会排入技能抽取任务，短回合返回 `ok` 而非 `archived` 属正常。
 - 密钥与状态：userkey 存在 DSH credentials（`dsh-plugin-agent-memory/user-key`，记录 kind 为 `grant`），配置里的 `userKey` 只作 headless 兜底；面板保存密钥时会迁移进凭据库并把配置里的副本置空。会话选中的专家持久化在 `~/.dsh/agent-memory-selections.json`（0600），插件重载或应用重启后保留。
 - 面板可观测：健康行下方显示最近一次召回（命中数 / 用到的层 / 耗时）、写回（字符数、是否带助手回复）与技能学习（status / 工具数）的结果；「记忆」页签按 L3→L0 只读浏览该专家的分层内容，可输入关键词做语义检索。Hub 返回的 `layer_counts` 会滞后，所以列表以实际返回为准。
