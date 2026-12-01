@@ -60,6 +60,14 @@ export const Config = z.object({
 		.string()
 		.default('')
 		.description('内核 API 地址（知识库 / code-graph / 技能），例如 http://memhub.example.com:8420；留空则按 Hub 主机名 + 8420 推断'),
+	skillIndex: z
+		.boolean()
+		.default(true)
+		.description('每轮把该专家绑定的技能目录注入上下文，模型才知道有哪些技能可用'),
+	respectBindings: z
+		.boolean()
+		.default(true)
+		.description('按 Hub 里为该专家绑定的资产范围过滤（wiki / code-graph / 技能）；绑定读不到时自动退回团队范围'),
 	tools: z.boolean().default(true).description('向模型提供知识库 / code-graph / 技能三类只读工具'),
 	skillLearning: z
 		.boolean()
@@ -138,6 +146,8 @@ export function normalizeConfig(config) {
 		refreshMs: Number.isFinite(value.refreshMs) ? Math.max(5000, Math.min(600000, value.refreshMs)) : DEFAULT_REFRESH_MS,
 		kernelUrl: typeof value.kernelUrl === 'string' ? value.kernelUrl.trim().replace(/\/+$/, '') : '',
 		tools: value.tools !== false,
+		respectBindings: value.respectBindings !== false,
+		skillIndex: value.skillIndex !== false,
 		skillLearning: value.skillLearning === true,
 		debug: value.debug === true,
 	};
@@ -389,6 +399,13 @@ export function apply(ctx, config) {
 		return collected;
 	}
 
+	function escapeAttribute(value) {
+		return String(value ?? '').replace(/[&<>"']/g, (character) => {
+			const entity = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+			return entity[character] ?? character;
+		});
+	}
+
 	function memoryBlock(selection, hits) {
 		const lines = [
 			`<agent-memory expert="${selection.agentName}" team="${selection.teamName}">`,
@@ -487,6 +504,89 @@ export function apply(ctx, config) {
 
 	async function skillGet(teamId, skillId) {
 		return kernel('/v3/skill/get', { team_id: teamId, skill_id: skillId, include_content: true });
+	}
+
+	/**
+	 * The kernel already renders the catalogue of skills bound to this agent. Injecting it is what
+	 * lets the model know a skill exists at all; `am_skill_search` alone requires guessing.
+	 */
+	async function skillIndex(teamId, agentId) {
+		if (settings.skillIndex !== true || agentId === '') return null;
+		const key = `skillIndex:${teamId}:${agentId}`;
+		const cached = state.assets.get(key);
+		if (cached !== undefined && Date.now() - cached.at < settings.refreshMs * 6) return cached.value;
+		try {
+			const data = await kernel('/v3/skill/listing', { team_id: teamId, agent_id: agentId });
+			const listing = typeof data.listing === 'string' ? data.listing.trim() : '';
+			const value = listing === '' ? null : listing;
+			state.assets.set(key, { at: Date.now(), value });
+			return value;
+		} catch (error) {
+			debug({ at: 'skill-index-error', agentId, message: String(error?.message ?? error) });
+			state.assets.set(key, { at: Date.now(), value: null });
+			return null;
+		}
+	}
+
+	const SKILL_INDEX_LIMIT = 1800;
+
+	/** Trims the kernel listing to a budget and returns it with its skill ids. */
+	function trimSkillIndex(listing) {
+		const ids = [...listing.matchAll(/id=([A-Za-z0-9-]+)/g)].map((match) => match[1]);
+		const lines = listing.split('\n').map((line) => (line.length > 160 ? `${line.slice(0, 160)}…` : line));
+		let text = lines.join('\n');
+		if (text.length > SKILL_INDEX_LIMIT) text = `${text.slice(0, SKILL_INDEX_LIMIT)}\n…（技能目录已截断，用 am_skill_search 继续查找）`;
+		return { text, ids };
+	}
+
+	/**
+	 * The Hub's own answer to "which assets may this agent use" lives on the kernel, not on the
+	 * panel gateway (the gateway answers NOT_IN_SCOPE for that action family). An agent with no
+	 * bindings still returns an own-memory entry, so an empty list means "nothing bound".
+	 */
+	async function agentBindings(agentId) {
+		if (agentId === '' || settings.respectBindings !== true) return null;
+		const key = `bindings:${agentId}`;
+		const cached = state.assets.get(key);
+		if (cached !== undefined && Date.now() - cached.at < settings.refreshMs * 6) return cached.value;
+		try {
+			const data = await kernel('/v3/meta/agent-fixed-asset/list-with-detail', {
+				agent_id: agentId,
+				apply_visibility_filter: true,
+				touch_usage: false,
+			});
+			const items = Array.isArray(data) ? data : Array.isArray(data?.items) ? data.items : [];
+			const pick = (types) =>
+				items
+					.filter((item) => item && types.includes(String(item.asset_type ?? '')))
+					.map((item) => String(item.asset_id ?? ''))
+					.filter((id) => id !== '');
+			const value = {
+				skills: pick(['skill']),
+				graphs: pick(['code_graph']),
+				wikis: pick(['llm_wiki', 'wiki']),
+				memories: pick(['chat_memory']),
+			};
+			state.assets.set(key, { at: Date.now(), value });
+			return value;
+		} catch (error) {
+			debug({ at: 'bindings-error', agentId, message: String(error?.message ?? error) });
+			state.assets.set(key, { at: Date.now(), value: null });
+			return null;
+		}
+	}
+
+	/**
+	 * Narrows the team's resources to the ones bound to this expert. Bindings are the Hub's own
+	 * scope; when they cannot be read the team-wide list is the documented fallback.
+	 */
+	async function scopedResources(scope) {
+		const items = await knowledgeResourcesAll();
+		if (scope.agentId === '') return { items, bindings: null };
+		const bindings = await agentBindings(scope.agentId);
+		if (bindings === null) return { items, bindings: null };
+		const allowed = new Set([...bindings.wikis, ...bindings.graphs]);
+		return { items: items.filter((item) => allowed.has(item.knowledge_id)), bindings };
 	}
 
 	/** Tools run under the session's selected expert; without one they fall back to the first team. */
@@ -606,7 +706,18 @@ export function apply(ctx, config) {
 				};
 				noteActivity(sessionId, { recall: recallRecord });
 				debug({ at: 'recall', sessionId, agent: selection.agentId, query: query.slice(0, 60), hits: hits.length });
-				if (hits.length === 0) return decision;
+				// Skills travel with the memory block: a catalogue the model cannot see is a
+				// catalogue it will never use, and an unrelated question still deserves it.
+				const sections = [];
+				if (hits.length > 0) sections.push(memoryBlock(selection, hits));
+				const listing = await skillIndex(selection.teamId, selection.agentId);
+				if (listing !== null) {
+					const trimmed = trimSkillIndex(listing);
+					sections.push(
+						`<available_skills expert="${escapeAttribute(selection.agentName)}" count="${trimmed.ids.length}">\n${trimmed.text}\n</available_skills>\n先用 am_skill_read（传 id）读取正文再按步骤执行；需要找别的技能时用 am_skill_search。`,
+					);
+				}
+				if (sections.length === 0) return decision;
 				state.lastInjection.set(sessionId, dedupeKey);
 				return {
 					...decision,
@@ -615,7 +726,7 @@ export function apply(ctx, config) {
 						{
 							id: randomUUID(),
 							role: 'user',
-							content: [{ type: 'text', text: memoryBlock(selection, hits) }],
+							content: [{ type: 'text', text: sections.join('\n\n') }],
 							source: { kind: 'agent-memory' },
 						},
 					],
@@ -830,8 +941,11 @@ export function apply(ctx, config) {
 				isConcurrencySafe: () => true,
 				async execute(args, exec) {
 					const scope = await toolScope(exec);
-					const items = await knowledgeResourcesAll();
-					return knowledgeListText(scope, items, args ?? {});
+					const { items, bindings } = await scopedResources(scope);
+					const text = knowledgeListText(scope, items, args ?? {});
+					if (bindings === null) return text;
+					return `${text}\n范围：该专家在 Hub 里绑定的资产（wiki ${bindings.wikis.length} 个 / code-graph ${bindings.graphs.length} 个），未绑定的资源不在此列。`;
+
 				},
 		});
 		register({
@@ -854,10 +968,14 @@ export function apply(ctx, config) {
 					const scope = await toolScope(exec);
 					const knowledgeId = String(args.knowledge_id ?? '').trim();
 					if (knowledgeId === '') throw new Error('knowledge_id 不能为空');
-					const items = await knowledgeResourcesAll();
+					const { items, bindings } = await scopedResources(scope);
 					const resource = items.find((item) => item.knowledge_id === knowledgeId);
 					if (resource === undefined) {
-						throw new Error(`未知的 knowledge_id：${knowledgeId}（先用 am_knowledge_resources 查看）`);
+						throw new Error(
+							bindings === null
+								? `未知的 knowledge_id：${knowledgeId}（先用 am_knowledge_resources 查看）`
+								: `${knowledgeId} 没有绑定给这个专家（Hub 的关联资产里可以绑定），先用 am_knowledge_resources 查看可用资源`,
+						);
 					}
 					const serviceUrl = String(resource.service_url ?? '');
 					if (serviceUrl === '') throw new Error('该资源没有 service_url，无法调用');
@@ -932,14 +1050,28 @@ export function apply(ctx, config) {
 					if (query === '') throw new Error('query 不能为空');
 					const topK = Number.isFinite(args.top_k) ? args.top_k : 5;
 					const scope = await toolScope(exec);
-					const hits = await skillSearch(scope.teamId, query, topK);
-					if (hits.length === 0) return `团队「${scope.teamName}」的技能库里没有匹配「${query}」的技能。`;
-					return hits
+					const found = await skillSearch(scope.teamId, query, topK);
+					// A skill that is not bound to this expert is outside its scope: searching the whole
+					// team would surface skills the Hub itself never loads for this agent.
+					const listing = await skillIndex(scope.teamId, scope.agentId);
+					const ids = listing === null ? null : new Set(trimSkillIndex(listing).ids);
+					const hits = ids === null ? found : found.filter((hit) => ids.has(String(hit.skill_id ?? '')));
+					if (hits.length === 0) {
+						if (ids !== null && found.length > 0) {
+							const names = [
+								...new Set(found.map((hit) => String(hit.name ?? '')).filter((name) => name !== '')),
+							];
+							return `「${query}」命中的技能没有绑定给这个专家（${names.join('、')}）。该专家绑定的技能见上下文里的 <available_skills>，或先用 am_skill_read 按名称读取。`;
+						}
+						return `团队「${scope.teamName}」的技能库里没有匹配「${query}」的技能。`;
+					}
+					const hitsText = hits
 						.map(
 							(hit, index) =>
 								`${index + 1}. ${hit.name} (id=${hit.skill_id}, v${hit.version ?? '?'})\n   ${String(hit.description ?? '').replace(/\s+/g, ' ')}`,
 						)
 						.join('\n');
+					return ids === null ? hitsText : `${hitsText}\n（只含该专家绑定的技能）`;
 				},
 		});
 		register({
@@ -1150,10 +1282,16 @@ export function apply(ctx, config) {
 								refreshMs: settings.refreshMs,
 								kernelUrl: kernelBase(),
 								tools: settings.tools,
+								skillIndex: settings.skillIndex,
+								respectBindings: settings.respectBindings,
 								skillLearning: settings.skillLearning,
 								debug: settings.debug,
 							},
 							activity: sessionId === '' ? null : (state.activity.get(sessionId) ?? null),
+							bindings:
+								selection !== null && selection.agentId !== ''
+									? await agentBindings(selection.agentId)
+									: null,
 						});
 					} catch (error) {
 						reply(response, 502, { error: String(error?.message ?? error) });
@@ -1305,6 +1443,8 @@ export function apply(ctx, config) {
 					if (typeof body.debug === 'boolean') patch.debug = body.debug;
 					if (typeof body.kernelUrl === 'string') patch.kernelUrl = body.kernelUrl.trim().replace(/\/+$/, '');
 					if (typeof body.tools === 'boolean') patch.tools = body.tools;
+					if (typeof body.skillIndex === 'boolean') patch.skillIndex = body.skillIndex;
+					if (typeof body.respectBindings === 'boolean') patch.respectBindings = body.respectBindings;
 					if (typeof body.skillLearning === 'boolean') patch.skillLearning = body.skillLearning;
 					if (savedKey !== '') {
 						const stored = await saveStoredUserKey(savedKey);

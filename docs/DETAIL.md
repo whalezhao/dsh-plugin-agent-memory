@@ -26,6 +26,8 @@
 | `kernelUrl` | 内核 API 地址（知识库 / code-graph / 技能），默认按 Hub 主机名 + `8420` 推断；显式填写更稳妥 |
 | `tools` | 是否注册上述资产工具（默认开） |
 | `skillLearning` | 每轮结束后把该轮对话（用户消息 + 工具调用/结果 + 助手回复）写入内核 `/v3/skill/conversation/add`，让 agent-memory 归档会话并抽取技能（默认关） |
+| `skillIndex` | 每轮把该专家绑定的技能目录注入上下文（默认开）；只靠 `am_skill_search` 时模型必须先猜到才有得搜 |
+| `respectBindings` | 按 Hub「原子能力」里为该专家绑定的 wiki / code-graph / 技能收敛可用范围（默认开；读不到绑定就退回团队范围并在工具输出里注明） |
 | `debug` | 是否写诊断日志（默认关） |
 
 Host 半侧导出了 `z.object` 形式的 `Config`（`userKey` 标了 `role('secret')`），因此插件详情页也能看到同名字段的表单；字段保存走框架的 `configEditor`，写入后提示重启插件以重建内存状态。
@@ -60,3 +62,8 @@ AM 一套部署有四个服务，插件只用到其中三个，且只有两个�
 - code-graph 是分支快照，需要某段代码此刻的精确内容时应读工作区源码；插件在工具描述里也这样要求模型。
 - 插件自带 `GET /plugins/agent-memory/health`（回连 Hub 校验 userkey 并汇总团队 / agent 数）与 `POST /plugins/agent-memory/config`（保存设置）；两条路由都只接受回环地址来源的浏览器请求，跨站请求返回 403。
 - 诊断日志写入 `~/.dsh/agent-memory-debug.log`（单个文件上限 256 KB），需 `debug: true` 才开启。
+
+## 资产范围（绑定）
+- 绑定列表在**内核** `POST /v3/meta/agent-fixed-asset/list-with-detail`（头 `Authorization: Bearer <userkey>` + `x-tdai-service-id` + `x-tdai-user-key`）；面板网关同一组 action 返回 `501 NOT_IN_SCOPE`。
+- 绑定为空表示该专家没挂任何资产；读不到绑定才退回团队范围，并在工具输出里注明。
+- 技能目录随记忆一起注入：内核 `/v3/skill/listing {team_id, agent_id}` 已按绑定过滤，注入时截到 1800 字符。

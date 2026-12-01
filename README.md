@@ -54,6 +54,8 @@ Open the plugin's settings page (or the panel's gear button) and set:
 | `kernelUrl` | Kernel API base for wiki / code-graph / skills (default: Hub host on port 8420). The knowledge service address is discovered from the kernel, and the proxy endpoint is not used |
 | `tools` | Register the read-only asset tools (default on) |
 | `skillLearning` | Send each finished turn to the kernel (`/v3/skill/conversation/add`) so agent-memory can archive it and extract skills (default **off**) |
+| `skillIndex` | Inject the catalogue of skills bound to the expert each turn, so the model knows what exists (default on) |
+| `respectBindings` | Narrow wiki / code-graph / skill access to the assets bound to the expert in the Hub (default on; falls back to the whole team when bindings cannot be read) |
 | `debug` | Append diagnostics to `~/.dsh/agent-memory-debug.log` (default off, 256 KiB cap) |
 
 With no `hubUrl` or `userKey` the plugin stays idle: the selector is hidden and nothing is sent.
@@ -88,6 +90,17 @@ expert selected (the expert supplies the team and agent the skill belongs to).
   `writeAssistant` is off).
 - With `skillLearning`, each finished turn is sent to the kernel as described above.
 - Nothing is sent to any third party.
+
+## Asset scope follows the Hub
+
+Each agent in the Hub can have wiki, code-graph, skill and memory assets bound to it (the
+「原子能力」 page). The plugin reads that binding list from the kernel
+(`POST /v3/meta/agent-fixed-asset/list-with-detail`) and uses it as the scope for every knowledge
+and skill tool, plus the per-turn skill catalogue. The panel gateway answers `NOT_IN_SCOPE` for the
+same action family, which is why the kernel is the source of truth here.
+
+If the binding list cannot be read, the plugin falls back to the whole team and the tool output
+says so.
 
 ## Limits
 
