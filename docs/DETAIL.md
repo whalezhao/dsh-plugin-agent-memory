@@ -63,6 +63,10 @@ AM 一套部署有四个服务，插件只用到其中三个，且只有两个�
 - 插件自带 `GET /plugins/agent-memory/health`（回连 Hub 校验 userkey 并汇总团队 / agent 数）与 `POST /plugins/agent-memory/config`（保存设置）；两条路由都只接受回环地址来源的浏览器请求，跨站请求返回 403。
 - 诊断日志写入 `~/.dsh/agent-memory-debug.log`（单个文件上限 256 KB），需 `debug: true` 才开启。
 
+## 路由挂载时机
+
+插件的浏览器路由不是在 `apply` 里直接注册的，而是走 `ctx.inject(['webServer'], …)` 的回调：web 服务在插件激活时不一定已经存在，早前直接 `ctx.get('webServer')` 会拿到 `undefined` 并静默返回，结果是插件进程活着、面板却一路 404/405（POST 落到静态兜底时是 405）。现在等服务就绪后挂载，服务被替换时也会重新挂载。调试日志里的 `routes-via-inject` / `routes-mounting` 可确认走的是这条路径。
+
 ## 资产范围（绑定）
 - 绑定列表在**内核** `POST /v3/meta/agent-fixed-asset/list-with-detail`（头 `Authorization: Bearer <userkey>` + `x-tdai-service-id` + `x-tdai-user-key`）；面板网关同一组 action 返回 `501 NOT_IN_SCOPE`。
 - 绑定为空表示该专家没挂任何资产；读不到绑定才退回团队范围，并在工具输出里注明。

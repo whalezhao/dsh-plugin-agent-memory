@@ -1200,18 +1200,19 @@ export function apply(ctx, config) {
 		};
 	}, 'agent-memory: asset tools');
 
-	const webServer = ctx.get('webServer');
-	if (webServer === undefined) {
-		ctx.logger?.warn?.('[agent-memory] webServer service unavailable; the composer selector stays hidden');
-		return;
-	}
+	/**
+	 * The routes are mounted from an inject() callback rather than straight away: the web
+	 * server is not guaranteed to exist when this plugin activates, and reading it too early
+	 * left a live plugin with no routes at all (the browser saw 404/405 in the panel).
+	 */
+	const mountRoutes = (owner, webServer) => {
 
 	/**
 	 * Route registration is best effort per route: one refused path (a duplicate left behind
 	 * by a stale fiber, a carrier that rejects it) must not cost the browser every route.
 	 */
 	const mount = (registerRoute, label) =>
-		ctx.effect(() => {
+		owner.effect(() => {
 			try {
 				return registerRoute();
 			} catch (error) {
@@ -1734,5 +1735,24 @@ export function apply(ctx, config) {
 			}),
 		'agent-memory: preview route',
 	);
+
+	};
+
+	if (typeof ctx.inject === 'function') {
+		debug({ at: 'routes-via-inject' });
+		ctx.inject(['webServer'], (webCtx) => {
+			debug({ at: 'routes-mounting', origin: (() => { try { return webCtx.webServer.getOrigin(); } catch { return ''; } })() });
+			mountRoutes(webCtx, webCtx.webServer);
+		});
+		return;
+	}
+	debug({ at: 'routes-direct' });
+
+	const webServer = ctx.get('webServer');
+	if (webServer === undefined) {
+		ctx.logger?.warn?.('[agent-memory] webServer service unavailable; the composer selector stays hidden');
+		return;
+	}
+	mountRoutes(ctx, webServer);
 
 }
