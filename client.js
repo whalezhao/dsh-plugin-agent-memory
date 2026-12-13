@@ -214,7 +214,14 @@ window.__ModuleLoader__.load({
 			const [flags, setFlags] = React.useState({ injectMemory: true, writeMemory: false, skillLearning: false });
 			const [refreshMs, setRefreshMs] = React.useState(10000);
 			const [activity, setActivity] = React.useState(null);
-			const [memory, setMemory] = React.useState({ layer: 'L3', items: [], counts: null, query: '', loading: false });
+			const [memory, setMemory] = React.useState({
+				layer: 'L3',
+				items: [],
+				counts: null,
+				query: '',
+				loading: false,
+				total: null,
+			});
 			const [saving, setSaving] = React.useState(false);
 
 			// A background poll must never overwrite what the user is typing. The settings form is
@@ -359,6 +366,16 @@ window.__ModuleLoader__.load({
 					.finally(() => setBusy(false));
 			}, []);
 
+			// Escape is the documented way out of a popover; the panel is one.
+			React.useEffect(() => {
+				if (!open) return undefined;
+				const onKey = (event) => {
+					if (event.key === 'Escape') setOpen(false);
+				};
+				window.addEventListener('keydown', onKey);
+				return () => window.removeEventListener('keydown', onKey);
+			}, [open]);
+
 			// Someone added to a team elsewhere (Hub console, another user) would otherwise keep
 			// seeing the list from the moment this panel was first opened. Poll while the panel is
 			// open; the Host caches with the same interval, so this costs one Hub round trip.
@@ -401,16 +418,24 @@ window.__ModuleLoader__.load({
 			);
 
 			const loadMemory = React.useCallback(
-				(layer, query) => {
+				(layer, query, offset = 0) => {
 					setMemory((prev) => ({ ...prev, layer, query, loading: true }));
 					const session = encodeURIComponent(String(sessionId ?? ''));
 					const q = encodeURIComponent(query);
-					json(`${ROUTE}/memory?session=${session}&layer=${layer}&query=${q}`)
+					json(`${ROUTE}/memory?session=${session}&layer=${layer}&query=${q}&offset=${offset}`)
 						.then((payload) => {
-							setMemory({ layer, query, items: payload.items ?? [], counts: payload.counts ?? null, loading: false });
+							const page = payload.items ?? [];
+							setMemory((prev) => ({
+								layer,
+								query,
+								items: offset === 0 ? page : [...prev.items, ...page],
+								counts: payload.counts ?? prev.counts ?? null,
+								total: Number.isFinite(payload.total) ? payload.total : null,
+								loading: false,
+							}));
 						})
 						.catch((failure) => {
-							setMemory({ layer, query, items: [], counts: null, loading: false });
+							setMemory((prev) => (offset === 0 ? { ...prev, layer, query, items: [], loading: false } : { ...prev, loading: false }));
 							setError(String(failure.message ?? failure));
 						});
 				},
@@ -808,6 +833,24 @@ window.__ModuleLoader__.load({
 							'div',
 							{ style: mutedStyle },
 							selection ? t('这一层没有内容（L1/L2/L3 需要内核异步提炼后才有）') : t('先在列表里选一个专家'),
+						)
+					: null,
+				memory.items.length > 0 && !memory.loading && (memory.total === null || memory.items.length < memory.total)
+					? h(
+							'div',
+							{ style: { padding: '4px 8px', display: 'flex', alignItems: 'center', gap: '8px' } },
+							h(
+								'button',
+								{
+									type: 'button',
+									style: linkButtonStyle,
+									onClick: () => loadMemory(memory.layer, memory.query, memory.items.length),
+								},
+								msg('加载更多', 'Load more'),
+							),
+							memory.total === null
+								? null
+								: h('span', { style: { fontSize: '10px', opacity: 0.55 } }, `${memory.items.length} / ${memory.total}`),
 						)
 					: null,
 			);

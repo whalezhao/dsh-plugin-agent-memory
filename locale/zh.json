@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Agent Memory 专家",
-    "description": "接入私有化部署的腾讯 agent-memory：点输入框左侧「选择专家」，先在「设置」里填 Hub 地址、实例 ID 与 userkey 并点「检测连接」，再选团队与 agent 作为专家；该专家的长期记忆会在每轮对话前被召回并注入上下文。启用写回后，每轮的用户消息也会发送到 Hub 保存。",
+    "description": "接入自建的腾讯 agent-memory Hub。在输入框左侧选一个团队 agent 作为专家：它的长期记忆会召回进每一轮对话，Hub 里为它绑定的 wiki / code-graph / 技能决定可用工具，每轮对话还可以写回用于技能自学习。配置前先读 docs/DETAIL.md。",
     "detail": "docs/DETAIL.md"
   }
 }
